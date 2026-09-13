@@ -54,3 +54,61 @@ def test_group_prior_noncentered_override(override):
         build_distribution(prior, "effect", ("group",), (), (), not override, None, model)
     assert ("effect_offset" in model.named_vars) is override
     assert ("effect_offset" in model.__bambi_attrs__["offset_names"]) is override
+
+
+class TestNoncenteredNormalLocation:
+    @pytest.fixture
+    def model(self):
+        model = pm.Model(coords={"group": ["a", "b"], "category": ["one", "two"]})
+        model.__bambi_attrs__ = {"offset_names": set()}
+        return model
+
+    def test_omitted_location(self, model):
+        """Use zero when the prior omits the location."""
+        prior = Prior("Normal", sigma=Prior("HalfNormal", sigma=1))
+
+        rv = build_distribution(prior, "effect", ("group",), (), ("category",), True, None, model)
+        effect, offset, sigma = pm.draw(
+            [rv, model["effect_offset"], model["effect_sigma"]], draws=7, random_seed=1
+        )
+
+        assert effect.shape == (7, 2, 2)
+        np.testing.assert_allclose(effect, offset * sigma[:, None, :])
+
+    def test_fixed_location(self, model):
+        """Apply the supplied location for each group and response category."""
+        location = np.array([[1.0, 2.0], [3.0, 4.0]])
+        prior = Prior("Normal", mu=location, sigma=Prior("HalfNormal", sigma=1))
+
+        rv = build_distribution(prior, "effect", ("group",), (), ("category",), True, None, model)
+        effect, offset, sigma = pm.draw(
+            [rv, model["effect_offset"], model["effect_sigma"]], draws=9, random_seed=2
+        )
+
+        assert effect.shape == (9, 2, 2)
+        np.testing.assert_allclose(effect, location + offset * sigma[:, None, :])
+
+    def test_location_hyperprior(self, model):
+        """Share the location draw across groups for each response category."""
+        location = Prior("Normal", mu=2, sigma=0.5)
+        prior = Prior("Normal", mu=location, sigma=Prior("HalfNormal", sigma=1))
+
+        rv = build_distribution(prior, "effect", ("group",), (), ("category",), True, None, model)
+        effect, offset, sigma, mu = pm.draw(
+            [rv, model["effect_offset"], model["effect_sigma"], model["effect_mu"]],
+            draws=11,
+            random_seed=3,
+        )
+
+        assert effect.shape == (11, 2, 2)
+        np.testing.assert_allclose(effect, mu[:, None, :] + offset * sigma[:, None, :])
+
+
+def test_noncentered_normal_requires_random_scale():
+    """Reject a random Normal location with fixed scale when non-centering is enabled."""
+    prior = Prior("Normal", mu=Prior("Normal", mu=2, sigma=1), sigma=1)
+    model = pm.Model(coords={"group": ["a", "b"]})
+    model.__bambi_attrs__ = {"offset_names": set()}
+
+    with pytest.raises(NotImplementedError, match="non-centered parametrization"):
+        build_distribution(prior, "effect", ("group",), (), (), True, None, model)

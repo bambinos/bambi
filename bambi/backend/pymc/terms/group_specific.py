@@ -161,11 +161,19 @@ def build_distribution(
     if effective_noncentered and any(isinstance(v, pt.TensorVariable) for v in kwargs.values()):
         # non-centered is only relevant when distribution arguments are random variables.
         if prior.name == "Normal" and isinstance(kwargs.get("sigma", None), pt.TensorVariable):
+            # The location defaults to zero, but the user may pass a different value or
+            # a random variable.
+            mu = kwargs.get("mu", 0)
             sigma = kwargs["sigma"]
+            offset_name = label + "_offset"
             with model:
-                offset = pm.Normal(label + "_offset", mu=0, sigma=1, dims=dims)
-                model.__bambi_attrs__["offset_names"].add(label + "_offset")
-                rv = pm.Deterministic(label, offset * sigma, dims=dims)
+                offset = pm.Normal(offset_name, mu=0, sigma=1, dims=dims)
+                coefficient = offset * sigma
+                if isinstance(mu, pt.TensorVariable) or np.any(mu):
+                    # When the location is non-zero
+                    coefficient = mu + coefficient
+                rv = pm.Deterministic(label, coefficient, dims=dims)
+            model.__bambi_attrs__["offset_names"].add(offset_name)
             return rv
 
         raise NotImplementedError(
