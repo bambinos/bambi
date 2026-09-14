@@ -93,12 +93,13 @@ def test_nutpie_method(data_random_n100):
 
 @pytest.mark.real_sampling
 def test_vi_method(data_random_n100):
-    """Test VI method runs successfully."""
-    model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
-    approximation = model.fit(inference_method="vi", n=200, random_seed=1234)
+    """Test VI can sample requested non-centered offsets from the approximation."""
+    model = bmb.Model("continuous1 ~ continuous2 + (1|binary_cat)", data_random_n100)
+    approximation = model.fit(inference_method="vi", n=200, omit_offsets=False, random_seed=1234)
     result = approximation.sample(draws=4, random_seed=1234)
 
     assert result.posterior["continuous2"].shape == (1, 4)
+    assert "1|binary_cat_offset" in result.posterior
 
 
 @pytest.mark.real_sampling
@@ -230,6 +231,45 @@ def test_mixed_noncentering_reconstructs_omitted_offsets(sleepstudy, mock_pymc_s
     np.testing.assert_allclose(actual["predictions"]["mu"], expected["predictions"]["mu"])
 
 
+@pytest.mark.parametrize("omit_offsets", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_noncentered_normal_location_dense_prediction(
+    data_random_n100, mock_pymc_sample, monkeypatch, omit_offsets, nested
+):
+    """Keep the location for known and unseen groups in dense prediction."""
+
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", False)
+    location = bmb.Prior("Normal", mu=2, sigma=1)
+    if nested:
+        location = bmb.Prior("Normal", mu=location, sigma=bmb.Prior("HalfNormal", sigma=1))
+    prior = bmb.Prior(
+        "Normal",
+        mu=location,
+        sigma=bmb.Prior("HalfNormal", sigma=1),
+    )
+    model = bmb.Model(
+        "continuous1 ~ 0 + (1|binary_cat)",
+        data_random_n100,
+        priors={"1|binary_cat": prior},
+    )
+    idata = model.fit(draws=10, chains=2, random_seed=12, omit_offsets=omit_offsets)
+    new_data = data_random_n100.head(2).assign(binary_cat=["a", "new_group"])
+    shifted = idata.copy(deep=True)
+    shifted.posterior["1|binary_cat"] += 3
+    shifted.posterior["1|binary_cat_mu"] += 3
+    if nested:
+        shifted.posterior["1|binary_cat_mu_mu"] += 3
+
+    result = model.predict(idata, data=new_data, random_seed=42, inplace=False)
+    shifted_result = model.predict(shifted, data=new_data, random_seed=42, inplace=False)
+
+    assert result.predictions["mu"].shape == (2, 10, 2)
+    np.testing.assert_allclose(
+        result.predictions["mu"].values[..., 0], idata.posterior["1|binary_cat"].values[..., 0]
+    )
+    np.testing.assert_allclose(shifted_result.predictions["mu"], result.predictions["mu"] + 3)
+
+
 @pytest.mark.real_sampling
 def test_potential_changes_slope_posterior():
     """An informative potential shifts and concentrates the posterior slope."""
@@ -287,21 +327,17 @@ def test_fit_reports_missing_sampler_dependencies(monkeypatch, data_random_n100)
         model.fit(inference_method="blackjax")
 
 
-def test_fit_removes_offsets_even_if_sampler_returns_them(monkeypatch, sleepstudy):
-    """Test fit removes offsets even when the sampler returns them."""
+def test_fit_only_registers_requested_offsets(mock_pymc_sample, sleepstudy):
+    """Return requested offsets without adding them to the persistent model graph."""
     model = bmb.Model("Reaction ~ 1 + (1 | Subject)", sleepstudy)
     model.build()
-    prior = model.prior_predictive(draws=20, omit_offsets=False, random_seed=1211)
-    posterior = prior["prior"].dataset
-    assert "1|Subject_offset" in posterior
 
-    def sample(**kwargs):
-        assert "1|Subject_offset" not in kwargs["var_names"]
-        return xr.DataTree.from_dict({"posterior": posterior})
+    retained = model.fit(draws=4, chains=1, omit_offsets=False, random_seed=1211)
+    omitted = model.fit(draws=4, chains=1, random_seed=1211)
 
-    monkeypatch.setattr(pm, "sample", sample)
-
-    idata = model.fit(omit_offsets=True)
-
-    assert "1|Subject_offset" not in idata.posterior
-    xr.testing.assert_equal(idata.posterior["1|Subject"], posterior["1|Subject"])
+    assert "1|Subject_offset" not in model.backend.model.named_vars
+    assert "1|Subject_offset" not in omitted.posterior
+    np.testing.assert_allclose(
+        retained.posterior["1|Subject_offset"],
+        retained.posterior["1|Subject"] / retained.posterior["1|Subject_sigma"],
+    )

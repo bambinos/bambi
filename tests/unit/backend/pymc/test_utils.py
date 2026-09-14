@@ -11,6 +11,7 @@ from scipy import integrate, special, stats
 
 from bambi.backend.pymc.utils import (
     CureWeibull,
+    LocScaleTransform,
     LogLogistic,
     OrderedBeta,
     ZeroOneInflatedBeta,
@@ -21,6 +22,21 @@ from bambi.backend.pymc.utils import (
     make_cure_distribution,
     make_weighted_distribution,
 )
+
+
+def test_loc_scale_transform_standardizes_normal_sampling_density():
+    """Include the Jacobian so PyMC samples a standard Normal on the offset scale."""
+    location = np.array([[2.0, -1.0], [4.0, 1.0]])
+    scale = np.array([1.5, 4.0])
+    offset = np.array([[-1.0, 0.5], [1.0, -0.5]])
+    with pm.Model() as model:
+        coefficient = pm.Normal("coefficient", location, scale, transform=LocScaleTransform())
+    value_var = model.rvs_to_values[coefficient]
+    logp = model.compile_logp(sum=False)
+
+    (actual,) = logp({value_var.name: offset})
+
+    np.testing.assert_allclose(actual, stats.norm.logpdf(offset))
 
 
 def assert_unit_interval_normalization(dist):

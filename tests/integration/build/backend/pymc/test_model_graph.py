@@ -145,9 +145,12 @@ class TestNoncentered:
         )
         model = bmb.Model(formula, data_random_n100, noncentered={"sigma": False})
         model.build()
-        offsets = {name for name in model.backend.model.named_vars if name.endswith("_offset")}
+        transformed = {
+            rv.name for rv, transform in model.backend.model.rvs_to_transforms.items() if transform
+        }
         # Only the location keeps a noncentered group intercept.
-        assert offsets == {"1|binary_cat_offset"}
+        assert "1|binary_cat" in transformed
+        assert "sigma_1|binary_cat" not in transformed
 
     def test_per_prior_still_overrides_component_dict(self, data_random_n100):
         """A centered prior overrides its parameter's noncentered setting."""
@@ -167,8 +170,9 @@ class TestNoncentered:
             noncentered={"mu": True, "sigma": True},
         )
         model.build()
-        offsets = {name for name in model.backend.model.named_vars if name.endswith("_offset")}
-        assert offsets == {"sigma_1|binary_cat_offset"}
+        pymc_model = model.backend.model
+        assert pymc_model.rvs_to_transforms[pymc_model["1|binary_cat"]] is None
+        assert pymc_model.rvs_to_transforms[pymc_model["sigma_1|binary_cat"]] is not None
 
     def test_per_prior_true_beats_model_false(self, data_random_n100):
         """A slope can be noncentered while the other effects stay centered."""
@@ -184,9 +188,9 @@ class TestNoncentered:
             noncentered=False,
         )
         model.build()
-        named_vars = model.backend.model.named_vars
-        assert "continuous2|binary_cat_offset" in named_vars
-        assert "1|binary_cat_offset" not in named_vars
+        pymc_model = model.backend.model
+        assert pymc_model.rvs_to_transforms[pymc_model["continuous2|binary_cat"]] is not None
+        assert pymc_model.rvs_to_transforms[pymc_model["1|binary_cat"]] is None
 
     def test_per_prior_false_beats_model_true(self, data_random_n100):
         """A slope can be centered while the other effects stay noncentered."""
@@ -202,9 +206,9 @@ class TestNoncentered:
             noncentered=True,
         )
         model.build()
-        named_vars = model.backend.model.named_vars
-        assert "continuous2|binary_cat_offset" not in named_vars
-        assert "1|binary_cat_offset" in named_vars
+        pymc_model = model.backend.model
+        assert pymc_model.rvs_to_transforms[pymc_model["continuous2|binary_cat"]] is None
+        assert pymc_model.rvs_to_transforms[pymc_model["1|binary_cat"]] is not None
 
 
 class TestAliases:

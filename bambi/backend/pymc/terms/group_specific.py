@@ -7,7 +7,7 @@ from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
-from bambi.backend.pymc.utils import get_distribution_from_prior
+from bambi.backend.pymc.utils import get_distribution_from_prior, loc_scale_transform
 from bambi.priors.prior import Prior
 from bambi.families.types import ParamSpec
 
@@ -161,19 +161,17 @@ def build_distribution(
     if effective_noncentered and any(isinstance(v, pt.TensorVariable) for v in kwargs.values()):
         # non-centered is only relevant when distribution arguments are random variables.
         if prior.name == "Normal" and isinstance(kwargs.get("sigma", None), pt.TensorVariable):
-            # The location defaults to zero, but the user may pass a different value or
-            # a random variable.
-            mu = kwargs.get("mu", 0)
-            sigma = kwargs["sigma"]
-            offset_name = label + "_offset"
+            # A transformation handles the non-centered transformation
+            # If needed, offsets are incorporated later in the so called sampling model.
             with model:
-                offset = pm.Normal(offset_name, mu=0, sigma=1, dims=dims)
-                coefficient = offset * sigma
-                if isinstance(mu, pt.TensorVariable) or np.any(mu):
-                    # When the location is non-zero
-                    coefficient = mu + coefficient
-                rv = pm.Deterministic(label, coefficient, dims=dims)
-            model.__bambi_attrs__["offset_names"].add(offset_name)
+                rv = pm.Normal(
+                    label,
+                    mu=kwargs.get("mu", 0),
+                    sigma=kwargs["sigma"],
+                    dims=dims,
+                    transform=loc_scale_transform,
+                )
+            model.__bambi_attrs__["offset_terms"].append(label)
             return rv
 
         raise NotImplementedError(

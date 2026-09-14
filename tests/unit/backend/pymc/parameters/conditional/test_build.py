@@ -40,7 +40,7 @@ def test_conditional_parameter_inverse_link_and_offset(family_name, name, is_par
     )
     info = make_conditional_info(parameter)
     with pm.Model(coords={"__obs__": range(len(data))}) as model:
-        model.__bambi_attrs__ = {"offset_names": set()}
+        model.__bambi_attrs__ = {"offset_terms": []}
         value = build_conditional_parameter(
             info, get_builtin_family(family_name), GroupSpecificGraphState(), model, {}, data
         )
@@ -70,7 +70,7 @@ def test_additive_predictor_with_group_effects(sparse, monkeypatch):
     info = make_conditional_info(parameter)
     state = GroupSpecificGraphState()
     with pm.Model(coords={"__obs__": range(len(data))}) as model:
-        model.__bambi_attrs__ = {"offset_names": set()}
+        model.__bambi_attrs__ = {"offset_terms": []}
         predictor = build_additive_predictor(info, ParamSpec(["identity"]), state, model)
     graph_type = SparseGroupSpecificParameterGraph if sparse else DenseGroupSpecificParameterGraph
     assert isinstance(state.parameters["a"], graph_type)

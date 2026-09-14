@@ -1,8 +1,19 @@
+import numpy as np
 import pymc as pm
 from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph, model_potential
 from pymc.testing import assert_equivalent_model
 from pytensor.graph.rewriting.utils import rewrite_graph
+
+from bambi.backend.pymc.utils import loc_scale_transform
+
+
+def noncentered_normal(name, sigma, *, dims):
+    """Define a reference Normal with PyMC's standardized sampling coordinates."""
+    model = pm.modelcontext(None)
+    dims = (dims,) if isinstance(dims, str) else dims
+    location = np.zeros(tuple(len(model.coords[dim]) for dim in dims))
+    return pm.Normal(name, location, sigma, dims=dims, transform=loc_scale_transform)
 
 
 def _has_custom_distribution(rv):

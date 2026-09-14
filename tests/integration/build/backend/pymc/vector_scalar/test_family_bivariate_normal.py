@@ -4,7 +4,7 @@ import pytensor.tensor as pt
 from formulae.transforms import BSpline
 
 import bambi as bmb
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, noncentered_normal
 
 
 # A custom family exercises a vector response with a scalar modeled parameter.
@@ -95,8 +95,7 @@ class TestGroupSpecificCorrelation(ModelComparison):
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
             pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
             sigma = pm.HalfNormal("1|group_sigma", np.float64(0.7), shape=())
-            offsets = pm.Normal("1|group_offset", 0, 1, dims="group_dim")
-            intercepts = pm.Deterministic("1|group", offsets * sigma, dims="group_dim")
+            intercepts = noncentered_normal("1|group", sigma, dims="group_dim")
 
             eta = intercept + pt.dot(x_data[:, None] - x_mean, slope[None]) + intercepts[group]
             rho = pm.Deterministic("rho", 2 * pt.sigmoid(eta) - 1, dims="__obs__")

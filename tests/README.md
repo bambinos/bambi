@@ -33,6 +33,9 @@ describes the motivation for the reorganization.
    expected behavior. Follow Arrange–Act–Assert and use blank lines to separate
    setup, the operation under test, and assertions. For regression tests, add
    a brief comment where the setup depends on an input that triggered the bug.
+5. **Separate scenarios.** Use separate tests when scenarios need different
+   setup or assertions. Parameterize inputs and expected values when the cases
+   share the same steps. Keep scenario-specific `if`/`else` branches out of tests.
 
 For execution tests, use fixed draws when they let you calculate the expected
 result. If you need to exercise the `fit()` path without depending on inference,
