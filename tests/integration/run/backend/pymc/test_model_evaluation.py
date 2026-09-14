@@ -264,7 +264,7 @@ def test_truncated_response_accepts_negative_constants():
     np.testing.assert_allclose(result.log_likelihood["y"], [[expected]])
 
 
-def test_compute_log_prior_excludes_deterministics_and_omitted_offsets(built_model_draws):
+def test_compute_log_prior_excludes_deterministics(built_model_draws):
     """Test log-priors include only sampled free variables present in posterior."""
 
     model, idata = built_model_draws
@@ -278,12 +278,9 @@ def test_compute_log_prior_excludes_deterministics_and_omitted_offsets(built_mod
     assert result is not idata
     assert "log_prior" not in idata
 
-    # Omitted offsets have no posterior draws at which to evaluate their prior.
-    assert set(result.log_prior.data_vars) == free_variables & posterior_variables
+    assert set(result.log_prior.data_vars) == free_variables
     assert set(result.log_prior.data_vars).isdisjoint(deterministics)
-    assert free_variables - posterior_variables == {
-        name for name in free_variables if name.endswith("_offset")
-    }
+    assert free_variables <= posterior_variables
     for value in result.log_prior.values():
         assert value.dims[:2] == ("chain", "draw")
         assert value.shape[:2] == (1, 4)
@@ -327,3 +324,192 @@ def test_r2_computes_missing_response_parameter_from_posterior(sleepstudy):
 
     np.testing.assert_allclose(idata.posterior["mu"].isel(chain=0), expected_mu)
     np.testing.assert_allclose(result, expected_r2)
+
+
+_FREE_LOCATION = bmb.Prior("Normal", mu=2, sigma=0.5)
+_NESTED_LOCATION = bmb.Prior(
+    "Normal", mu=_FREE_LOCATION, sigma=bmb.Prior("HalfNormal", sigma=0.5), noncentered=True
+)
+_NESTED_SCALE = bmb.Prior(
+    "Normal", mu=3, sigma=bmb.Prior("HalfNormal", sigma=0.01), noncentered=True
+)
+
+
+@pytest.mark.parametrize(
+    "rows, parameter_group, response_group",
+    [
+        pytest.param(None, "posterior", "posterior_predictive", id="in_sample"),
+        pytest.param([2, 0, 1], "predictions", "predictions", id="out_of_sample"),
+    ],
+)
+@pytest.mark.parametrize("sparse_dot", [False, True])
+@pytest.mark.parametrize(
+    "prior_args, prior_noncentered, model_noncentered",
+    [
+        pytest.param({}, None, True, id="omitted_location"),
+        pytest.param({"mu": 2}, None, True, id="fixed_location"),
+        pytest.param({"mu": np.array([1.0, 3.0])}, None, True, id="vector_location"),
+        pytest.param({"mu": _FREE_LOCATION}, None, True, id="location_hyperprior"),
+        pytest.param({"mu": _NESTED_LOCATION}, None, True, id="nested_location"),
+        pytest.param({"mu": _NESTED_LOCATION}, False, True, id="centered_effect_nested_location"),
+        pytest.param(
+            {"mu": _NESTED_LOCATION}, True, {"mu": False}, id="noncentered_prior_override"
+        ),
+        pytest.param({"mu": 2}, True, False, id="noncentered_prior_fixed_location"),
+        pytest.param({"mu": _FREE_LOCATION}, False, True, id="centered_prior_override"),
+        pytest.param({"mu": 2, "sigma": _NESTED_SCALE}, None, True, id="nested_scale"),
+    ],
+)
+def test_noncentered_location_with_optional_offsets(
+    data_random_n100,
+    mock_pymc_sample,
+    monkeypatch,
+    sparse_dot,
+    prior_args,
+    prior_noncentered,
+    model_noncentered,
+    rows,
+    parameter_group,
+    response_group,
+):
+    """Evaluate predictions and densities in coefficient space with or without offsets."""
+
+    data = None if rows is None else data_random_n100.iloc[rows].copy()
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse_dot)
+    args = {"sigma": bmb.Prior("HalfNormal", sigma=1), **prior_args}
+    model = bmb.Model(
+        "continuous1 ~ 0 + (1|binary_cat)",
+        data_random_n100,
+        priors={"1|binary_cat": bmb.Prior("Normal", **args, noncentered=prior_noncentered)},
+        noncentered=model_noncentered,
+    )
+    model.set_alias({"1|binary_cat": "effect", "mu": "location", "sigma": "scale"})
+    retained = model.fit(draws=4, chains=2, random_seed=12, omit_offsets=False)
+    offset_names = [name for name in retained.posterior if name.endswith("_offset")]
+    omitted = retained.copy(deep=True)
+    omitted["posterior"] = omitted.posterior.to_dataset().drop_vars(offset_names)
+    original = omitted.copy(deep=True)
+    effect = retained.posterior["effect"]
+    location_draws = retained.posterior.get("effect_location", args.get("mu", 0))
+    scale_draws = retained.posterior["effect_scale"]
+    expected_density = xr.apply_ufunc(stats.norm.logpdf, effect, location_draws, scale_draws)
+
+    retained_prior = model.compute_log_prior(retained, inplace=False).log_prior
+    omitted_prior = model.compute_log_prior(omitted, inplace=False).log_prior
+    expected = model.predict(retained, data=data, kind="response", inplace=False, random_seed=42)
+    actual = model.predict(omitted, data=data, kind="response", inplace=False, random_seed=42)
+    expected_ll = model.compute_log_likelihood(retained, data=data, inplace=False)
+    actual_ll = model.compute_log_likelihood(omitted, data=data, inplace=False)
+
+    np.testing.assert_allclose(omitted_prior["effect"], expected_density)
+    xr.testing.assert_allclose(omitted_prior, retained_prior)
+    xr.testing.assert_allclose(
+        actual[parameter_group]["location"], expected[parameter_group]["location"]
+    )
+    xr.testing.assert_allclose(
+        actual[response_group]["continuous1"], expected[response_group]["continuous1"]
+    )
+    xr.testing.assert_allclose(actual_ll.log_likelihood, expected_ll.log_likelihood)
+    xr.testing.assert_identical(omitted, original)
+
+
+def _fit_noncentered_location(data, family, response, location):
+    model = bmb.Model(
+        f"{response} ~ 0 + (0 + categorical1|binary_cat)",
+        data,
+        family=family,
+        priors={
+            "categorical1|binary_cat": bmb.Prior(
+                "Normal", mu=location, sigma=bmb.Prior("HalfNormal", sigma=1)
+            )
+        },
+    )
+    retained = model.fit(draws=3, chains=2, random_seed=12, omit_offsets=False)
+    omitted = retained.copy(deep=True)
+    omitted["posterior"] = (
+        omitted.posterior.to_dataset()
+        .drop_vars([name for name in retained.posterior if name.endswith("_offset")])
+        .transpose(..., "draw", "chain")
+    )
+    return model, retained, omitted
+
+
+@pytest.mark.parametrize(
+    "family, response, parameter, location_size",
+    [
+        pytest.param("gaussian", "continuous1", "mu", 4, id="gaussian"),
+        pytest.param("categorical", "categorical2", "p", 40, id="categorical"),
+    ],
+)
+@pytest.mark.parametrize("sparse_dot", [False, True])
+def test_noncentered_fixed_location_broadcasting(
+    data_random_n100,
+    mock_pymc_sample,
+    monkeypatch,
+    family,
+    response,
+    parameter,
+    location_size,
+    sparse_dot,
+):
+    """Broadcast fixed locations across the expression and response dimensions."""
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse_dot)
+    location = np.arange(location_size, dtype=float)
+    model, retained, omitted = _fit_noncentered_location(
+        data_random_n100, family, response, location
+    )
+
+    expected = model.predict(retained, kind="response_params", inplace=False)
+    actual = model.predict(omitted, kind="response_params", inplace=False)
+    expected_ll = model.compute_log_likelihood(retained, inplace=False)
+    actual_ll = model.compute_log_likelihood(omitted, inplace=False)
+
+    xr.testing.assert_allclose(actual.posterior[parameter], expected.posterior[parameter])
+    xr.testing.assert_allclose(actual_ll.log_likelihood, expected_ll.log_likelihood)
+
+
+@pytest.mark.parametrize(
+    "family, response, parameter",
+    [
+        pytest.param("gaussian", "continuous1", "mu", id="gaussian"),
+        pytest.param("categorical", "categorical2", "p", id="categorical"),
+    ],
+)
+@pytest.mark.parametrize("sparse_dot", [False, True])
+def test_noncentered_nested_location_broadcasting(
+    data_random_n100, mock_pymc_sample, monkeypatch, family, response, parameter, sparse_dot
+):
+    """Broadcast draws from a nested location across the coefficient dimensions."""
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse_dot)
+    location = bmb.Prior(
+        "Normal", mu=bmb.Prior("Normal", mu=2, sigma=1), sigma=bmb.Prior("HalfNormal", sigma=1)
+    )
+    model, retained, omitted = _fit_noncentered_location(
+        data_random_n100, family, response, location
+    )
+
+    expected = model.predict(retained, kind="response_params", inplace=False)
+    actual = model.predict(omitted, kind="response_params", inplace=False)
+    expected_ll = model.compute_log_likelihood(retained, inplace=False)
+    actual_ll = model.compute_log_likelihood(omitted, inplace=False)
+
+    xr.testing.assert_allclose(actual.posterior[parameter], expected.posterior[parameter])
+    xr.testing.assert_allclose(actual_ll.log_likelihood, expected_ll.log_likelihood)
+
+
+def test_log_prior_subset_skips_unrelated_group_draws(data_random_n100, mock_pymc_sample):
+    """Evaluate the log prior with just the draws that it depends on."""
+
+    model = bmb.Model(
+        "continuous1 ~ 1 + (1|binary_cat)",
+        data_random_n100,
+        priors={"1|binary_cat": bmb.Prior("Normal", mu=2, sigma=bmb.Prior("HalfNormal", sigma=1))},
+    )
+    trace = model.fit(draws=3, chains=2, random_seed=12)
+    expected = model.compute_log_prior(trace, inplace=False)
+    trace["posterior"] = trace.posterior.to_dataset()[["Intercept"]]
+
+    result = model.compute_log_prior(trace, inplace=False)
+
+    assert set(result.log_prior.data_vars) == {"Intercept"}
+    xr.testing.assert_allclose(result.log_prior["Intercept"], expected.log_prior["Intercept"])

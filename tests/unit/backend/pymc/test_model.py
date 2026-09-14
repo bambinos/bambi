@@ -25,7 +25,7 @@ from bambi.terms import ResponseTerm
 @pytest.fixture
 def posterior_and_model():
     with pm.Model(coords={"__obs__": range(2)}) as model:
-        model.__bambi_attrs__ = {"offset_names": set()}
+        model.__bambi_attrs__ = {"offset_terms": []}
         mu = pm.Normal("mu", mu=0, sigma=2)
         sigma = pm.HalfNormal("sigma", sigma=1)
         pm.Deterministic("twice_mu", 2 * mu)
@@ -81,7 +81,7 @@ def grouped_backend_with_posterior(request, monkeypatch):
     info = make_conditional_info(parameter)
     state = GroupSpecificGraphState()
     with pm.Model(coords={"__obs__": range(len(data))}) as model:
-        model.__bambi_attrs__ = {"offset_names": set()}
+        model.__bambi_attrs__ = {"offset_terms": []}
         mu = build_conditional_parameter(info, family, state, model, {}, data)
         observed = pm.Data("y_data", data["y"].to_numpy(), dims="__obs__")
         pm.Normal("y", mu=mu, sigma=1, observed=observed, dims="__obs__")
@@ -145,13 +145,17 @@ def test_compute_log_likelihood_preserves_input(posterior_and_model):
     assert likelihood.attrs["modeling_interface"] == "bambi"
 
 
-def test_prior_predictive_excludes_parameters_and_offsets(backend_with_posterior):
+@pytest.mark.parametrize("var_names", [None, ["Intercept", "1|g_sigma", "1|g", "1|g_offset"]])
+def test_prior_predictive_excludes_parameters_and_offsets(
+    grouped_backend_with_posterior, var_names
+):
     """Prior-only sampling excludes deterministic parameters and requested offsets."""
-    backend, _ = backend_with_posterior
-    backend.model.__bambi_attrs__["offset_names"] = {"mu"}
-    result = backend.prior_predictive(draws=4, prior_only=True, random_seed=42)
+    backend, _ = grouped_backend_with_posterior
+
+    result = backend.prior_predictive(draws=4, var_names=var_names, prior_only=True, random_seed=42)
+
     prior = result["prior"].ds
-    assert set(prior.data_vars) == {"sigma"}
+    assert set(prior.data_vars) == {"Intercept", "1|g_sigma", "1|g"}
     assert prior.sizes["draw"] == 4
     assert prior.attrs["modeling_interface"] == "bambi"
 
@@ -186,7 +190,7 @@ def test_prior_predictive_skips_flat_priors(caplog):
     )
     backend = PyMCModel(spec)
     with pm.Model() as backend.model:
-        backend.model.__bambi_attrs__ = {"offset_names": set()}
+        backend.model.__bambi_attrs__ = {"offset_terms": []}
         pm.Flat("flat")
         pm.HalfFlat("half_flat")
         pm.Normal("Flat_name")
@@ -222,10 +226,10 @@ def test_predict_and_log_likelihood_out_of_sample(backend_with_posterior):
     np.testing.assert_array_equal(backend.model["y_data"].get_value(), [0, 1])
 
 
-def test_reconstruct_group_offsets_for_prediction_and_log_likelihood(
+def test_group_coefficients_for_prediction_and_log_likelihood(
     grouped_backend_with_posterior,
 ):
-    """Missing noncentered group offsets are reconstructed from posterior effects."""
+    """Evaluate predictions and log-likelihood directly from the group coefficients."""
     backend, idata = grouped_backend_with_posterior
     result = backend.predict(idata, kind="response_params", inplace=False)
     expected_mu = np.array([[1.5, -0.5, 1.5], [1.2, 1.4, 1.2]])
@@ -298,7 +302,7 @@ def test_run_routes_variational_inference_without_sampling(monkeypatch):
     result = backend.run(inference_method="VI", random_seed=12, n=30)
 
     assert result == "approximation"
-    assert calls == [("check", "vi"), ("vi", {"random_seed": 12, "n": 30})]
+    assert calls == [("check", "vi"), ("vi", {"omit_offsets": True, "random_seed": 12, "n": 30})]
     assert backend.fit
 
 

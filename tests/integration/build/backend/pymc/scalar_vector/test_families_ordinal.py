@@ -6,7 +6,11 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import cloglog, logit, probit
 from bambi.transformations import CRSpline
-from tests.integration.build.backend.pymc.helpers import ModelComparison, assert_models_equivalent
+from tests.integration.build.backend.pymc.helpers import (
+    ModelComparison,
+    assert_models_equivalent,
+    noncentered_normal,
+)
 
 
 def ordinal_coords(data, response, parameter):
@@ -119,8 +123,7 @@ class TestCumulativeSubjectIntercepts(ModelComparison):
             treatment_effect = pm.Normal(term, np.zeros(1), scales[1:2], dims=factor_dim)
             subject = pm.Data("subject__idx", codes.astype("int32"), dims="__obs__")
             sigma = pm.HalfNormal("1|subject_sigma", np.float64(1), shape=())
-            offsets = pm.Normal("1|subject_offset", 0, 1, dims="subject_dim")
-            intercepts = pm.Deterministic("1|subject", offsets * sigma, dims="subject_dim")
+            intercepts = noncentered_normal("1|subject", sigma, dims="subject_dim")
 
             design = pt.concatenate([period_data[:, None], treatment_data], axis=1)
             coefficients = pt.concatenate([period_effect[None], treatment_effect])
@@ -492,9 +495,8 @@ class TestCumulativeGroupedThreshold(ModelComparison):
             slope = pm.Normal("threshold_z", np.zeros(3), np.ones(3), dims="threshold_dim")
             indices = pm.Data("site__idx", codes.astype("int32"), dims="__obs__")
             sigma = pm.HalfNormal("threshold_1|site_sigma", np.ones(3), dims="threshold_dim")
-            offset = pm.Normal("threshold_1|site_offset", 0, 1, dims=("site_dim", "threshold_dim"))
-            effects = pm.Deterministic(
-                "threshold_1|site", offset * sigma, dims=("site_dim", "threshold_dim")
+            effects = noncentered_normal(
+                "threshold_1|site", sigma, dims=("site_dim", "threshold_dim")
             )
             values = pt.dot(z[:, None], slope[None, :]) + effects[indices]
             values = pt.broadcast_to(

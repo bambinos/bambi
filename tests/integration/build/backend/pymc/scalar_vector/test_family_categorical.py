@@ -11,7 +11,7 @@ from scipy.sparse import csr_matrix
 import bambi as bmb
 from bambi.transformations import HSGP
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, noncentered_normal
 
 
 def categorical_coords(data):
@@ -283,14 +283,8 @@ class TestCommonGroupSlopes(ModelComparison):
             site_slope_sd = pm.HalfNormal(
                 "x|site_sigma", np.full(n_contrasts, slope_scale), dims=contrast
             )
-            site_intercept_offset = pm.Normal("1|site_offset", mu=0, sigma=1, dims=site_dims)
-            site_slope_offset = pm.Normal("x|site_offset", mu=0, sigma=1, dims=site_dims)
-            site_intercepts = pm.Deterministic(
-                "1|site", site_intercept_offset * site_intercept_sd, dims=site_dims
-            )
-            site_slopes = pm.Deterministic(
-                "x|site", site_slope_offset * site_slope_sd, dims=site_dims
-            )
+            site_intercepts = noncentered_normal("1|site", site_intercept_sd, dims=site_dims)
+            site_slopes = noncentered_normal("x|site", site_slope_sd, dims=site_dims)
 
             covariate = x_data[:, None]
             common_effect = intercept[None, :] + pt.dot(covariate, slope[None, :])
@@ -374,8 +368,7 @@ class TestCrossedSparseGroups(ModelComparison):
                 "C(f)|site", np.zeros((len(sites), *factor_shape)), site_sigma, dims=site_dims
             )
             item_sigma = pm.HalfNormal("1|item_sigma", np.full(n_contrasts, 0.7), dims=contrast)
-            item_offsets = pm.Normal("1|item_offset", mu=0, sigma=1, dims=item_dims)
-            item_effects = pm.Deterministic("1|item", item_offsets * item_sigma, dims=item_dims)
+            item_effects = noncentered_normal("1|item", item_sigma, dims=item_dims)
 
             sparse_shape = pt.stack([model.dim_lengths["__obs__"], n_columns])
             group_design = ps.CSR(values, indices, indptr, sparse_shape)
@@ -434,12 +427,8 @@ class TestNestedIntercepts(ModelComparison):
             intercept = pm.Normal("Intercept", zero, intercept_scales, dims=contrast)
             site_sigma = pm.HalfNormal("1|site_sigma", intercept_scales, dims=contrast)
             item_sigma = pm.HalfNormal("1|site:item_sigma", intercept_scales, dims=contrast)
-            site_offsets = pm.Normal("1|site_offset", mu=0, sigma=1, dims=site_dims)
-            item_offsets = pm.Normal("1|site:item_offset", mu=0, sigma=1, dims=item_dims)
-            site_intercepts = pm.Deterministic("1|site", site_offsets * site_sigma, dims=site_dims)
-            item_intercepts = pm.Deterministic(
-                "1|site:item", item_offsets * item_sigma, dims=item_dims
-            )
+            site_intercepts = noncentered_normal("1|site", site_sigma, dims=site_dims)
+            item_intercepts = noncentered_normal("1|site:item", item_sigma, dims=item_dims)
 
             flat_items = item_intercepts.reshape((-1, item_intercepts.shape[-1]))
             group_effect = site_intercepts[site] + flat_items[site_item]
@@ -559,10 +548,7 @@ class TestNonlinearOffset(ModelComparison):
 
             curve_slope = pm.Normal("curve_x", np.float64(0), np.float64(0.5), shape=())
             site_sigma = pm.HalfNormal("curve_1|site_sigma", np.float64(0.7), shape=())
-            site_offsets = pm.Normal("curve_1|site_offset", mu=0, sigma=1, dims="site_dim")
-            site_intercepts = pm.Deterministic(
-                "curve_1|site", site_offsets * site_sigma, dims="site_dim"
-            )
+            site_intercepts = noncentered_normal("curve_1|site", site_sigma, dims="site_dim")
             fixed_curve = pt.dot(x_data[:, None], curve_slope[None])
             curve = pm.Deterministic("curve", fixed_curve + site_intercepts[site], dims="__obs__")
 

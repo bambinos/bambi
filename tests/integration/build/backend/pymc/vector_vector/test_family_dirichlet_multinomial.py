@@ -4,7 +4,7 @@ import pytest
 import pytensor.tensor as pt
 
 import bambi as bmb
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, noncentered_normal
 
 
 @pytest.fixture
@@ -99,8 +99,7 @@ class TestCategoricalEffectsWithSiteIntercepts(ModelComparison):
                 dims=("group_dim", dim),
             )
             sigma = pm.HalfNormal("1|site_sigma", np.ones(len(columns)), dims=dim)
-            offsets = pm.Normal("1|site_offset", 0, 1, dims=site_dims)
-            intercepts = pm.Deterministic("1|site", offsets * sigma, dims=site_dims)
+            intercepts = noncentered_normal("1|site", sigma, dims=site_dims)
 
             group_coefficients = coefficients.reshape((-1, len(columns)))
             predictor = pt.dot(group, group_coefficients) + intercepts[site]

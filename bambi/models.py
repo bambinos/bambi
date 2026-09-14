@@ -1492,7 +1492,10 @@ class Model:
         )
 
     def compute_log_prior(self, idata, inplace=True):
-        """Compute the model's log-prior
+        """Compute the model's log-prior at the posterior draws.
+
+        Group-specific priors are evaluated on the coefficient scale for both
+        centered and non-centered parameterizations.
 
         Parameters
         ----------
