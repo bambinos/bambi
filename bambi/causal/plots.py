@@ -1,7 +1,6 @@
 """Plots of posterior causal estimands and their uncertainty intervals."""
 
 import pandas as pd
-import seaborn.objects as so
 
 from bambi.causal.types import CausalResult
 from bambi.interpret.plots import PlottingConfig, plot
@@ -23,9 +22,9 @@ def plot_effects(result, *, main, group=None, panel=None, fig_kwargs=None):
 
     Returns
     -------
-    seaborn.objects.Plot
-        Declarative plot, supporting ``show()``. Differences have a zero
-        reference and risk or odds ratios have a one reference.
+    matplotlib.figure.Figure
+        Matplotlib figure. Differences have a zero reference and risk or odds
+        ratios have a one reference.
     """
     if not isinstance(result, CausalResult):
         raise ValueError("result must be a CausalResult.")
@@ -47,8 +46,6 @@ def plot_effects(result, *, main, group=None, panel=None, fig_kwargs=None):
     if len(comparisons) != 1:
         raise ValueError("A plot must contain one comparison scale.")
     baseline = 0 if comparisons == {"difference"} else 1
-    reference = data[keys].drop_duplicates().copy()
-    reference["__reference__"] = baseline
-    return figure.add(so.Line(color="0.5", linestyle="--"), data=reference, y="__reference__").add(
-        so.Dash(color="0.5"), data=reference, y="__reference__"
-    )
+    for axis in figure.axes:
+        axis.axhline(baseline, color="0.5", linestyle="--")
+    return figure

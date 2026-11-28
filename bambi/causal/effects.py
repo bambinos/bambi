@@ -6,6 +6,7 @@ import xarray as xr
 
 from bambi.causal.types import CausalResult
 from bambi.causal.validate import (
+    group_specific_levels,
     interventions,
     reference_data,
     reference_weights,
@@ -14,7 +15,7 @@ from bambi.causal.validate import (
     validate_family,
 )
 from bambi.interpret.effects import get_summary_stats
-from bambi.utils import as_dataset, get_aliased_name
+from bambi.utils import as_dataset
 
 
 def _finite(array, name):
@@ -23,11 +24,13 @@ def _finite(array, name):
     return array
 
 
-def _parameter(model, posterior, name, template=None):
+def _parameter(model, posterior, name, template=None, original=None):
     component = model.parameters[name]
-    key = get_aliased_name(component)
+    key = component.label
     if key in posterior:
         value = posterior[key]
+    elif name not in model.conditional_parameters and original is not None and key in original:
+        value = original[key]
     elif isinstance(getattr(component, "prior", None), (int, float, np.number)):
         if template is None:
             raise ValueError(f"Missing predicted parent parameter: {name}.")
@@ -42,7 +45,6 @@ def _parameter(model, posterior, name, template=None):
 
 
 def _success_event(model, outcome, event):
-    success = model.response_term.success
     training = model.data[outcome]
     if isinstance(training.dtype, pd.CategoricalDtype):
         levels = list(training.cat.categories)
@@ -50,6 +52,11 @@ def _success_event(model, outcome, event):
         levels = [0, 1]
     else:
         levels = list(pd.unique(training))
+    success = model.response_term.reference if model.response_term.categorical else 1
+    if success not in levels and model.response_term.categorical:
+        matches = [level for level in levels if str(level) == success]
+        if len(matches) == 1:
+            success = matches[0]
     if len(levels) != 2 or success not in levels:
         raise ValueError("Bernoulli response must have two known event labels.")
     chosen = success if event is None else event
@@ -58,14 +65,14 @@ def _success_event(model, outcome, event):
     return chosen, success
 
 
-def _outcome_mean(model, posterior, family, outcome, event):
+def _outcome_mean(model, posterior, original, family, outcome, event):
     parent = model.family.likelihood.parent
     mean = _parameter(model, posterior, parent)
     # Check every auxiliary parameter, including ones not needed in the mean formula.
     parameters = {parent: mean}
     for name in model.family.likelihood.params:
         if name != parent:
-            value = _parameter(model, posterior, name, mean)
+            value = _parameter(model, posterior, name, mean, original)
             if (value <= 0).any():
                 raise ValueError(f"Likelihood parameter {name} must be positive.")
             parameters[name] = value
@@ -101,6 +108,9 @@ def _predict_means(
             block[treatment] = value
         blocks.append(block)
     stacked = pd.concat(blocks, ignore_index=True)
+    if include_group_specific:
+        group_specific_levels(model, stacked)
+    stacked = stacked.drop(columns=outcome, errors="ignore")
     predicted = model.predict(
         idata=idata,
         data=stacked,
@@ -108,12 +118,12 @@ def _predict_means(
         inplace=False,
         include_group_specific=include_group_specific,
     )
-    posterior = as_dataset(predicted["posterior"])
+    posterior = as_dataset(predicted["predictions"])
     original = as_dataset(idata["posterior"])
     for dim in ("chain", "draw"):
         if dim not in posterior.coords or not posterior[dim].equals(original[dim]):
             raise ValueError(f"Prediction changed posterior {dim} coordinates.")
-    mean, chosen = _outcome_mean(model, posterior, family, outcome, event)
+    mean, chosen = _outcome_mean(model, posterior, original, family, outcome, event)
     if mean.sizes["__obs__"] != len(stacked):
         raise ValueError("Prediction row count does not match positional intervention blocks.")
     return mean, chosen
@@ -322,7 +332,9 @@ def g_computation(
         "temporal_order": list(temporal_order),
         "family": family,
         "event": chosen,
-        "success_event": model.response_term.success if family == "bernoulli" else None,
+        "success_event": (
+            _success_event(model, outcome, event)[1] if family == "bernoulli" else None
+        ),
         "reference_index": list(reference_population.index),
         "group_effects": "included" if include_group_specific else "set_to_zero",
         "uncertainty": "conditional_on_fixed_reference_population",

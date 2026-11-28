@@ -37,6 +37,10 @@ def parameter_name(model, name):
     return component.alias if component is not None and component.alias else name
 
 
+def success_event(model):
+    return model.response_term.reference if model.response_term.categorical else 1
+
+
 def attach_prediction(monkeypatch, model, mean_function, *, parameters=None, corrupt=None, omit=()):
     """Replace `model.predict` with known response parameters for each row."""
     calls = []
@@ -48,6 +52,10 @@ def attach_prediction(monkeypatch, model, mean_function, *, parameters=None, cor
         theta = source["theta"].values[..., None]
         values = np.broadcast_to(mean_function(data, theta), (2, 3, len(data))).copy()
         ds = source.copy(deep=True)
+        for name in omit:
+            key = parameter_name(model, name)
+            if key in ds:
+                ds = ds.drop_vars(key)
         parent = model.family.likelihood.parent
         arrays = {name: 1.0 for name in model.family.likelihood.params if name != parent}
         arrays[parent] = values
@@ -57,7 +65,7 @@ def attach_prediction(monkeypatch, model, mean_function, *, parameters=None, cor
                 continue
             array = np.broadcast_to(value, (2, 3, len(data))).copy()
             ds[parameter_name(model, name)] = (("chain", "draw", "__obs__"), array)
-        result = xr.DataTree.from_dict({"posterior": ds})
+        result = xr.DataTree.from_dict({"predictions": ds})
         return corrupt(result) if corrupt is not None else result
 
     monkeypatch.setattr(model, "predict", predict)
@@ -208,7 +216,7 @@ def binary_case(monkeypatch, reference, categorical=False, reverse=False):
         p0 = np.where(data.z.to_numpy() == 0, 0.1, 0.8)
         p1 = 2 * p0 / (1 + p0)
         positive_risk = np.where(data.t.to_numpy() == 0, p0, p1) + theta * 0
-        return positive_risk if model.response_term.success == positive_event else 1 - positive_risk
+        return positive_risk if success_event(model) == positive_event else 1 - positive_risk
 
     attach_prediction(monkeypatch, model, risk)
     return model, posterior(), frame
@@ -254,10 +262,46 @@ def test_bernoulli_success_and_complement_events(
         11 / 20,
     )
     default = compute(model, idata, frame)
-    explicit_success = compute(model, idata, frame, event=model.response_term.success)
+    explicit_success = compute(model, idata, frame, event=success_event(model))
     np.testing.assert_allclose(effects(default), effects(explicit_success))
     with pytest.raises(ValueError):
         compute(model, idata, frame, event="absent")
+
+
+@pytest.mark.parametrize(
+    "categories,values",
+    [([0, 1], [1, 0, 0, 1]), ([False, True], [True, False, False, True])],
+)
+def test_categorical_bernoulli_nonstring_event_labels(monkeypatch, reference, categories, values):
+    frame = reference.assign(y=pd.Categorical(values, categories=categories))
+    model = bmb.Model("y ~ t + z", frame, family="bernoulli")
+    attach_prediction(monkeypatch, model, lambda data, theta: theta * 0 + 0.25)
+    success = categories[0]
+    default = compute(model, posterior(), frame, estimand="standardized_mean", values=[0])
+    explicit = compute(
+        model, posterior(), frame, estimand="standardized_mean", values=[0], event=success
+    )
+    complement = compute(
+        model,
+        posterior(),
+        frame,
+        estimand="standardized_mean",
+        values=[0],
+        event=categories[1],
+    )
+    assert_draws(default, 0.25)
+    np.testing.assert_allclose(effects(default), effects(explicit))
+    assert_draws(complement, 0.75)
+    with pytest.raises(ValueError, match="actual Bernoulli response labels"):
+        compute(model, posterior(), frame, event="absent")
+
+
+def test_categorical_bernoulli_unused_third_level_is_rejected(monkeypatch, reference):
+    frame = reference.assign(y=pd.Categorical([0, 1, 0, 1], categories=[0, 1, 2]))
+    model = bmb.Model("y ~ t + z", frame, family="bernoulli")
+    attach_prediction(monkeypatch, model, lambda data, theta: theta * 0 + 0.25)
+    with pytest.raises(ValueError, match="two known event labels"):
+        compute(model, posterior(), frame)
 
 
 @pytest.mark.parametrize("estimand,comparison", [("att", "risk_ratio"), ("atu", "odds_ratio")])
@@ -374,17 +418,96 @@ def test_invalid_reference_population_raises(monkeypatch, reference, problem):
         compute(model, idata, modified)
 
 
+@pytest.mark.parametrize(
+    "formula,unknown,unknown_level",
+    [
+        ("y ~ t + (1 | a:b)", {"a": "q", "b": "v"}, False),
+        ("y ~ t + (1 | a/b)", {"a": "q", "b": "v"}, False),
+        ("y ~ t + (t | g)", {"g": "new"}, True),
+    ],
+)
+def test_unknown_group_specific_factor_combinations_raise(
+    monkeypatch, formula, unknown, unknown_level
+):
+    frame = pd.DataFrame(
+        {
+            "t": [0, 1] * 4,
+            "a": ["p"] * 4 + ["q"] * 4,
+            "b": ["u", "v", "u", "v", "u", "u", "u", "u"],
+            "g": ["x", "x", "y", "y"] * 2,
+            "y": np.arange(8, dtype=float),
+        }
+    )
+    model = bmb.Model(formula, frame)
+    attach_prediction(monkeypatch, model, lambda data, theta: theta * 0 + 1)
+    reference = frame.assign(**unknown)
+    adjustment = [name for name in model.get_covariates() if name != "t"]
+    arguments = dict(
+        treatment="t",
+        outcome="y",
+        adjustment_set=adjustment,
+        temporal_order=[*adjustment, "t", "y"],
+        estimand="ate",
+        reference_population=reference,
+        values=[0, 1],
+    )
+    with pytest.raises(ValueError, match="Unknown categorical levels in reference_population"):
+        g_computation(model, posterior(), **arguments)
+    if unknown_level:
+        with pytest.raises(ValueError, match="Unknown categorical levels in reference_population"):
+            g_computation(model, posterior(), include_group_specific=False, **arguments)
+    else:
+        g_computation(model, posterior(), include_group_specific=False, **arguments)
+
+
+def test_unknown_groups_in_auxiliary_parameter_formula_raise(monkeypatch):
+    frame = pd.DataFrame(
+        {
+            "t": [0, 1] * 4,
+            "a": ["p"] * 4 + ["q"] * 4,
+            "b": ["u", "v", "u", "v", "u", "u", "u", "u"],
+            "y": np.arange(1, 9, dtype=float),
+        }
+    )
+    model = bmb.Model(bmb.Formula("y ~ t", "sigma ~ 1 + (1 | a:b)"), frame)
+    attach_prediction(
+        monkeypatch, model, lambda data, theta: theta * 0 + 1, parameters={"sigma": 1}
+    )
+    with pytest.raises(ValueError, match="a:b"):
+        g_computation(
+            model,
+            posterior(),
+            treatment="t",
+            outcome="y",
+            adjustment_set=["a", "b"],
+            temporal_order=["a", "b", "t", "y"],
+            estimand="ate",
+            reference_population=frame.assign(a="q", b="v"),
+            values=[0, 1],
+        )
+
+
+def test_outcome_column_is_not_passed_to_prediction(monkeypatch, reference):
+    frame = reference.assign(y=[0, 1, 0, 1])
+    model = bmb.Model("y ~ t + z", frame, family="bernoulli")
+    calls = attach_prediction(monkeypatch, model, lambda data, theta: theta * 0 + 0.25)
+    for modified in (frame.assign(y=np.nan), frame.assign(y="unlabelled")):
+        result = compute(model, posterior(), modified, estimand="standardized_mean", values=[0])
+        assert_draws(result, 0.25)
+    assert all("y" not in data for data, _ in calls)
+
+
 @pytest.mark.parametrize("corruption", ["rows", "chain", "draw"])
 def test_misaligned_predictions_raise(monkeypatch, reference, corruption):
     model = bmb.Model("y ~ t * z", reference)
 
     def corrupt(idata):
-        ds = idata["posterior"].ds
+        ds = idata["predictions"].ds
         if corruption == "rows":
             ds = ds.isel(__obs__=slice(1, None))
         else:
             ds = ds.isel({corruption: slice(None, None, -1)})
-        return xr.DataTree.from_dict({"posterior": ds})
+        return xr.DataTree.from_dict({"predictions": ds})
 
     attach_prediction(monkeypatch, model, linear_mean, corrupt=corrupt)
     with pytest.raises(ValueError):
@@ -485,6 +608,13 @@ def test_wrapped_or_transformed_response_raises(monkeypatch, reference, formula)
         compute(model, posterior(), frame)
 
 
+def test_nonlinear_formula_raises(reference):
+    formula = bmb.Formula("y ~ a * t + z", nlpars=("a",))
+    model = bmb.Model(formula, reference)
+    with pytest.raises(ValueError, match="Nonlinear formulas"):
+        compute(model, posterior(), reference)
+
+
 @pytest.mark.parametrize(
     "family",
     [
@@ -551,6 +681,18 @@ def test_constant_numeric_auxiliary_broadcast_and_parent_alias(monkeypatch, refe
     model.set_alias({"mu": "location", "sigma": "scale", "y": "observed"})
     attach_prediction(monkeypatch, model, linear_mean, omit=("sigma",))
     assert_draws(compute(model, posterior(), reference), 2.5)
+
+
+def test_missing_predicted_formula_parameter_does_not_use_original_posterior(
+    monkeypatch, reference
+):
+    model = bmb.Model(bmb.Formula("y ~ t + z", "sigma ~ t + z"), reference)
+    attach_prediction(monkeypatch, model, linear_mean, omit=("sigma",))
+    original = posterior()["posterior"].ds.copy()
+    original["sigma"] = (("chain", "draw"), np.ones((2, 3)))
+    idata = xr.DataTree.from_dict({"posterior": original})
+    with pytest.raises(ValueError, match="Missing posterior likelihood parameter: sigma"):
+        compute(model, idata, reference)
 
 
 def test_family_subclass_raises(monkeypatch, reference):
@@ -677,23 +819,23 @@ def test_invalid_auxiliary_parameter_raises(monkeypatch, reference, family, para
 
 def deterministic_native_posterior(model, coefficients):
     """Fixed posterior draws for the common terms of the parent parameter."""
-    arrays = {"Intercept": (("chain", "draw"), np.full((2, 3), 0.5))}
+    model.build()
+    intercept = "Intercept_centered" if "Intercept_centered" in model.backend.model else "Intercept"
+    arrays = {intercept: (("chain", "draw"), np.full((2, 3), 0.5))}
+    coords = {"chain": [11, 23], "draw": [2, 5, 9]}
     for name, component in model.conditional_parameters.items():
         if name != model.family.likelihood.parent:
             continue
         for term_name, term in component.common_terms.items():
-            width = 1 if np.asarray(term.data).ndim == 1 else np.asarray(term.data).shape[1]
-            value = np.asarray(coefficients.get(term_name, np.ones(width)))
-            if width == 1:
-                arrays[term_name] = (("chain", "draw"), np.full((2, 3), value.item()))
-            else:
-                arrays[term_name] = (
-                    ("chain", "draw", term_name + "_test_dim"),
-                    np.broadcast_to(value, (2, 3, width)).copy(),
-                )
-    return xr.DataTree.from_dict(
-        {"posterior": xr.Dataset(arrays, coords={"chain": [11, 23], "draw": [2, 5, 9]})}
-    )
+            dims = model.backend.model.named_vars_to_dims[term.label]
+            shape = tuple(len(model.backend.model.coords[dim]) for dim in dims)
+            value = np.asarray(coefficients.get(term_name, np.ones(shape or (1,))))
+            arrays[term.label] = (
+                ("chain", "draw", *dims),
+                np.broadcast_to(value.squeeze() if not shape else value, (2, 3, *shape)).copy(),
+            )
+            coords.update({dim: np.asarray(model.backend.model.coords[dim]) for dim in dims})
+    return xr.DataTree.from_dict({"posterior": xr.Dataset(arrays, coords=coords)})
 
 
 @pytest.mark.parametrize("expression", ["scale(t)", "center(t)", "bs(t, knots=knots, degree=1)"])
@@ -709,15 +851,20 @@ def test_native_interventions_reuse_training_transform_state(expression):
         f"y ~ {expression} + z",
         frame,
         priors={"sigma": 1},
+        center_predictors=False,
         extra_namespace={"knots": np.array([1.0, 2.0])},
     )
     transformed_name = next(
         name for name in model.conditional_parameters["mu"].common_terms if name != "z"
     )
     if expression.startswith("bs"):
-        coefficients = {transformed_name: np.array([0.2, 0.4, 0.9]), "z": 0.3}
-        expected = 0.9
-        expected_at_constant = 0.5 + 0.3 * frame.z.mean() + 0.2 * 0.25
+        coefficient = np.array([0.2, 0.4, 0.9])
+        coefficients = {transformed_name: coefficient, "z": 0.3}
+        term = model.get_terms()[transformed_name]
+        at_constant = np.asarray(term.eval_new_data(frame.assign(t=0.25)))[0]
+        endpoints = np.asarray(term.eval_new_data(frame.assign(t=[0.0] * 4 + [3.0] * 4)))
+        expected = (endpoints[-1] - endpoints[0]) @ coefficient
+        expected_at_constant = 0.5 + 0.3 * frame.z.mean() + at_constant @ coefficient
     else:
         coefficients = {transformed_name: 2.0, "z": 0.3}
         # Read the affine map from the training design instead of assuming a ddof.
@@ -745,11 +892,27 @@ def test_native_categorical_intervention_keeps_training_contrasts():
     frame = pd.DataFrame(
         {"t": pd.Categorical(["a", "b", "a", "b"]), "z": [0, 0, 1, 1], "y": [1, 2, 3, 4]}
     )
-    model = bmb.Model("y ~ t + z", frame, priors={"sigma": 1})
+    model = bmb.Model("y ~ t + z", frame, priors={"sigma": 1}, center_predictors=False)
     idata = deterministic_native_posterior(model, {"t": 2.0, "z": 0.3})
     assert_draws(compute(model, idata, frame, values=["a", "b"]), 2)
     with pytest.raises(ValueError):
         compute(model, idata, frame, values=["a", "unseen"])
+
+
+def test_native_default_centering_matches_manual_posterior_arithmetic():
+    frame = pd.DataFrame(
+        {
+            "t": [0.0, 0.0, 1.0, 1.0],
+            "z": [-2.0, 0.0, 2.0, 4.0],
+            "y": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
+    model = bmb.Model("y ~ t + z", frame, priors={"sigma": 1})
+    idata = deterministic_native_posterior(model, {"t": 1.75, "z": -0.4})
+    result = compute(model, idata, frame, estimand="standardized_mean", values=[1.0])
+    # The fitted backend centers common predictors around their training means.
+    expected = 0.5 + 1.75 * (1 - frame.t.mean()) - 0.4 * (frame.z.mean() - frame.z.mean())
+    assert_draws(result, expected)
 
 
 @pytest.mark.parametrize("kind", ["object", "numeric_categorical"])
@@ -763,7 +926,7 @@ def test_categorical_levels_from_object_and_c(kind):
     )
     formula = "y ~ t + z" if kind == "object" else "y ~ C(t) + z"
     values = ["a", "b"] if kind == "object" else [0, 2]
-    model = bmb.Model(formula, frame, priors={"sigma": 1})
+    model = bmb.Model(formula, frame, priors={"sigma": 1}, center_predictors=False)
     name = next(name for name in model.conditional_parameters["mu"].common_terms if name != "z")
     coefficient = 2.0 if kind == "object" else np.array([1.5, 3.0])
     idata = deterministic_native_posterior(model, {name: coefficient, "z": 0.3})
@@ -810,7 +973,7 @@ def test_plot_ratio_and_difference_reference_lines_and_facets(monkeypatch, refer
         result = compute(
             model, idata, frame, estimand="gate", average_by="z", comparison=comparison
         )
-        figure = plot_effects(result, main="value", group="z", panel="z").plot()._figure
+        figure = plot_effects(result, main="value", group="z", panel="z")
         assert len(figure.axes) == 2
         for axis in figure.axes:
             horizontals = [np.asarray(line.get_ydata()) for line in axis.lines]
@@ -876,7 +1039,7 @@ def test_fitted_models_match_predict(request, fixture, parent):
             inplace=False,
             include_group_specific=True,
         )
-        means.append(predicted["posterior"].ds[parent].transpose("chain", "draw", "__obs__"))
+        means.append(predicted["predictions"].ds[parent].transpose("chain", "draw", "__obs__"))
     kwargs = {}
     if parent == "mu":
         kwargs = dict(adjustment_set=["z", "group"], temporal_order=["z", "group", "t", "y"])

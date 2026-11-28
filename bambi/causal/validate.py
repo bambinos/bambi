@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 
 from bambi.defaults.families import BUILTIN_FAMILIES
-from bambi.interpret.utils import get_model_covariates, get_model_terms
 
 SUPPORTED_FAMILIES = (
     "bernoulli",
@@ -61,7 +60,9 @@ def validate_family(model, outcome):
 
 def validate_design(model, treatment, outcome, adjustment_set, temporal_order):
     """Check declared variables and ordering without claiming causal identification."""
-    covariates = list(get_model_covariates(model))
+    if any(parameter.is_nonlinear for parameter in model.conditional_parameters.values()):
+        raise ValueError("Nonlinear formulas are not supported by causal g-computation.")
+    covariates = list(model.get_covariates())
     if treatment not in covariates:
         raise ValueError("treatment must be a model covariate.")
     adjustment = list(adjustment_set)
@@ -88,7 +89,7 @@ def _categorical_levels(model):
     """Identify categorical raw covariates from training data and fitted design terms."""
     names = {
         name
-        for name in get_model_covariates(model)
+        for name in model.get_covariates()
         if (
             isinstance(model.data[name].dtype, pd.CategoricalDtype)
             or pd.api.types.is_object_dtype(model.data[name])
@@ -96,7 +97,7 @@ def _categorical_levels(model):
             or pd.api.types.is_bool_dtype(model.data[name])
         )
     }
-    pending = list(get_model_terms(model).values())
+    pending = list(model.get_terms().values())
     seen = set()
     while pending:
         term = pending.pop()
@@ -152,6 +153,25 @@ def reference_data(model, reference_population, covariates):
                 raise ValueError(f"Unknown categorical levels in reference_population: {key}.")
             data[key] = pd.Categorical(data[key], dtype=dtype)
     return data
+
+
+def group_specific_levels(model, data):
+    """Reject group-specific factor values not represented by a training row."""
+    unknown = set()
+    checked = set()
+    for parameter in model.conditional_parameters.values():
+        for term in parameter.group_specific_terms.values():
+            factor = term.factor_name
+            if factor in checked:
+                continue
+            checked.add(factor)
+            group_index, new_groups = term.term.eval_new_data_group_index(data)
+            observed = np.unique(term.group_index)
+            if new_groups or not np.isin(group_index, observed).all():
+                unknown.add(factor)
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ValueError(f"Unknown categorical levels in reference_population: {names}.")
 
 
 def interventions(model, data, treatment, values, estimand, comparison, family, reference_value):
@@ -286,6 +306,6 @@ def strata(
         groups = [(np.flatnonzero(selected), {})]
     for indices, _ in groups:
         total = weights[indices].sum()
-        if not len(indices) or not np.isfinite(total) or total <= 0:
+        if len(indices) == 0 or not np.isfinite(total) or total <= 0:
             raise ValueError("Reference stratum is empty or has zero total weight.")
     return groups
