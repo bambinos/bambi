@@ -960,6 +960,54 @@ class TestStudentT(FitPredictParent):
 
 @pytest.mark.usefixtures("mock_pymc_sample")
 class TestVonMises(FitPredictParent):
+    @pytest.mark.parametrize("out_of_sample", [False, True])
+    def test_modeled_kappa_predictions(self, out_of_sample):
+        data = pd.DataFrame({"y": [-0.2, 0.0, 0.2], "x": [-1.0, 0.0, 1.0]})
+        model = bmb.Model(
+            bmb.Formula("y ~ x", "kappa ~ x"),
+            data,
+            family="vonmises",
+            link={"mu": "identity", "kappa": "log"},
+            center_predictors=False,
+        )
+        model.build()
+        posterior = xr.Dataset(
+            {
+                name: (("chain", "draw"), [[value]])
+                for name, value in {
+                    "Intercept": 4.0,
+                    "x": 0.5,
+                    "kappa_Intercept": -1.0,
+                    "kappa_x": 0.5,
+                }.items()
+            },
+            coords={"chain": [0], "draw": [0]},
+        )
+        idata = xr.DataTree.from_dict({"posterior": posterior})
+        new_data = pd.DataFrame({"x": [-2.0, 0.5, 3.0, 5.0]}) if out_of_sample else None
+        x = (new_data if out_of_sample else data)["x"].to_numpy()
+        predicted = model.predict(idata, data=new_data, inplace=False)
+        prediction_group = "predictions" if out_of_sample else "posterior"
+
+        np.testing.assert_allclose(
+            predicted[prediction_group]["kappa"].values.ravel(), np.exp(-1.0 + 0.5 * x)
+        )
+        np.testing.assert_allclose(
+            np.angle(np.exp(1j * predicted[prediction_group]["mu"].values.ravel())),
+            np.angle(np.exp(1j * (4.0 + 0.5 * x))),
+        )
+        if not out_of_sample:
+            graph = pm.compute_deterministics(
+                posterior, var_names=["kappa"], model=model.backend.model
+            )
+            np.testing.assert_allclose(predicted[prediction_group]["kappa"], graph["kappa"])
+
+        response = model.predict(idata, kind="response", data=new_data, inplace=False)
+        response_draws = response["predictions" if out_of_sample else "posterior_predictive"]["y"]
+        assert np.isfinite(response_draws).all().item()
+        assert (response_draws.min() >= -np.pi).item()
+        assert (response_draws.max() <= np.pi).item()
+
     def test_vonmises_regression(self):
         rng = np.random.default_rng(1234)
         data = pd.DataFrame({"y": rng.vonmises(0, 1, size=100), "x": rng.normal(size=100)})
@@ -1622,6 +1670,23 @@ class TestConstrainedResponse(FitPredictParent):
         idata = self.predict_oos(model, idata)
         assert idata.predictions["y"].to_numpy().min() > -5
         assert idata.predictions["y"].to_numpy().max() < 5
+
+    def test_constrained_response_respects_random_seed(self, truncated_data):
+        priors = {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+            "x": bmb.Prior("Normal", mu=0, sigma=1),
+            "sigma": bmb.Prior("HalfNormal", sigma=1),
+        }
+        model = bmb.Model("constrained(y, -5, 5) ~ x", truncated_data, priors=priors)
+        idata = self.fit(model, random_seed=121195)
+        data = model.data.head()
+        first = model.predict(idata, kind="response", data=data, inplace=False, random_seed=1234)
+        second = model.predict(idata, kind="response", data=data, inplace=False, random_seed=1234)
+        name = model.response_term.label
+        np.testing.assert_array_equal(
+            first.predictions[name].to_numpy(),
+            second.predictions[name].to_numpy(),
+        )
 
 
 @pytest.mark.usefixtures("mock_pymc_sample")

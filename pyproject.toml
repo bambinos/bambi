@@ -52,6 +52,8 @@ homepage = "https://bambinos.github.io/bambi"
 documentation = "https://bambinos.github.io/bambi"
 repository = "https://github.com/bambinos/bambi"
 changelog = "https://github.com/bambinos/bambi/blob/main/CHANGELOG.md"
+donations = "https://numfocus.org/donate-to-pymc"
+contributors = "https://github.com/bambinos/bambi/graphs/contributors"
 
 [tool.setuptools.packages.find]
 include = ["bambi*"]
@@ -77,12 +79,11 @@ scipy = "<1.18"
 
 ## Dependencies from conda channels
 [tool.pixi.feature.dev.dependencies]
-black = ">=25,<26"
+black = "==26.5.1"
 black-jupyter = "*"
 jupyterlab-lsp = ">=5.3.0,<6"
 pre-commit = "4.*"
-pylint = "3.3.*"
-python-lsp-server = ">=1.15.0,<2"
+pylint = "==4.1.4"
 
 [tool.pixi.feature.test.dependencies]
 preliz = ">=0.27.1,<0.28"
@@ -92,8 +93,6 @@ pytest-forked = ">=1.7.5,<2"
 pytest-mock = ">=3.15.1,<4"
 
 [tool.pixi.feature.docs.dependencies]
-# quartodoc = ">=0.11,<0.12"
-griffe = ">=1, <2"
 ipykernel = ">=6.30,<7"
 ipywidgets = ">=8.1.7,<9"
 lifelines = ">=0.30.0,<0.31"
@@ -103,11 +102,10 @@ python-graphviz = ">=0.21,<0.22"
 seaborn = ">=0.13.2,<0.14"
 statsmodels = ">=0.14.5,<0.15"
 watermark = ">=2.5.0,<3"
-
+pytest-mock = ">=3.15.1,<4"
 
 [tool.pixi.feature.docs.pypi-dependencies]
-# We need a new release of quartodoc (after 0.11.1)
-quartodoc = { git = "https://github.com/machow/quartodoc.git", rev = "fc9f3cca3c2f930e53c6c7079e41333a13ed0461" }
+great-docs = { git = "https://github.com/posit-dev/great-docs.git", rev = "1e1abaac12e80309fc03177fdec481d5e141cded" }
 
 [tool.pixi.feature.jax.dependencies]
 blackjax = ">=1.5,<1.6"
@@ -129,14 +127,13 @@ python = "~=3.14.0"
 
 [tool.pixi.environments]
 default = { solve-group = "default" }
+dev = { features = ["dev", "test", "docs", "jax", "nutpie"], solve-group = "default" }
+docs = { features = ["docs"], solve-group = "default" }
 # Only used for testing purposes
 py312 = {features = ["dev", "test", "docs", "jax", "nutpie", "py312"]}
 py313 = {features = ["dev", "test", "docs", "jax", "nutpie", "py313"]}
 py314 = {features = ["dev", "test", "docs", "jax", "nutpie", "py314"]}
 
-[tool.pixi.environments.dev]
-features = ["dev", "test", "docs", "jax", "nutpie"]
-solve-group = "default"
 
 [tool.pixi.feature.dev.tasks]
 pre-commit-setup = "pre-commit install"
@@ -164,6 +161,7 @@ disable = [
   "too-few-public-methods",
   "too-many-arguments",
   "too-many-branches",
+  "too-many-lines",
   "too-many-locals",
   "too-many-statements",
   "too-many-lines",

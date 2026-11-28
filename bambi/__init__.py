@@ -10,6 +10,7 @@ from bambi.families import Family, Likelihood, Link
 from bambi.formula import Formula
 from bambi.models import Model
 from bambi.priors import Prior
+from bambi.warnings import PlottingFutureWarning
 
 __version__ = version("bambi")
 
@@ -19,6 +20,7 @@ __all__ = [
     "Likelihood",
     "Link",
     "Model",
+    "PlottingFutureWarning",
     "Prior",
     "clear_data_home",
     "config",

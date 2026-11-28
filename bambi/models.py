@@ -1,3 +1,5 @@
+# pylint: disable=no-name-in-module
+# pylint: disable=too-many-positional-arguments
 import logging
 import warnings
 from copy import copy, deepcopy
@@ -932,16 +934,34 @@ class Model:
             modeled_parameters = self._quantities
             for parameter_name, parameter_aliases in aliases.items():
                 if parameter_name in self._marginal_quantities:
-                    assert isinstance(parameter_aliases, str)
+                    if not isinstance(parameter_aliases, str):
+                        raise TypeError(
+                            f"The alias for '{parameter_name}' must be a string, "
+                            f"not a {type(parameter_aliases)}."
+                        )
                     self._marginal_quantities[parameter_name].alias = parameter_aliases
                 elif parameter_name in (self.response_term.name, self.response_term.full_name):
-                    assert isinstance(parameter_aliases, str)
+                    if not isinstance(parameter_aliases, str):
+                        raise TypeError(
+                            f"The alias for '{parameter_name}' must be a string, "
+                            f"not a {type(parameter_aliases)}."
+                        )
                     self.response_term.alias = parameter_aliases
                 else:
-                    assert isinstance(parameter_aliases, dict)
                     if parameter_name not in modeled_parameters:
-                        missing_names.append(parameter_name)
-                        continue
+                        parameter_names = list(modeled_parameters)
+                        raise ValueError(
+                            f"'{parameter_name}' is not a parameter of the model. "
+                            "Use parameter or coefficient names "
+                            f"({', '.join(parameter_names)}) as keys, and nest term aliases "
+                            "under the corresponding name."
+                        )
+                    if not isinstance(parameter_aliases, dict):
+                        raise TypeError(
+                            f"The aliases for the parameter '{parameter_name}' must be a "
+                            "dictionary that maps term names to aliases, "
+                            f"not a {type(parameter_aliases)}."
+                        )
                     parameter = modeled_parameters[parameter_name]
                     for name, alias in parameter_aliases.items():
                         assert isinstance(alias, str), "Alias must be a string"
