@@ -29,9 +29,9 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.10.1
         with:
           pixi-version: v0.76.2
-          environments: dev
-      - run: pixi run -e dev pre-commit run --all-files
-      - run: pixi run -e dev pylint bambi
+          environments: quality
+      - run: pixi run -e quality pre-commit run --all-files
+      - run: pixi run -e quality pylint bambi
 
   test:
     needs: quality
@@ -55,17 +55,6 @@ jobs:
         with:
           pixi-version: v0.76.2
           environments: ${{ matrix.pixi-env }}
-      - name: Compute environment hash
-        id: env-hash
-        shell: bash
-        run: |
-          pixi list --environment "${{ matrix.pixi-env }}" --json \
-            | sha256sum | awk '{print "hash="$1}' >> "$GITHUB_OUTPUT"
-      - name: Cache PyTensor compilation
-        uses: actions/cache@v4
-        with:
-          path: ~/.pytensor
-          key: pytensor-${{ runner.os }}-${{ runner.arch }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}-${{ matrix.suite.name }}-${{ steps.env-hash.outputs.hash }}
       - name: Run tests with coverage
         env:
           PYTENSOR_FLAGS: linker=${{ matrix.pytensor-linker }}

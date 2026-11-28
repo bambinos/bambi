@@ -301,11 +301,11 @@ class TestPredictions:
         data_gamma = pd.DataFrame({"x": x, "y": y})
 
         formula = bmb.Formula("y ~ x", "alpha ~ x")
-        model = bmb.Model(formula, data_gamma, family="gamma")
-        initvals = {"Intercept_centered": 1 / y.mean()}
+        # Log links keep simulated prior draws in the Gamma parameter domain.
+        model = bmb.Model(formula, data_gamma, family="gamma", link={"mu": "log", "alpha": "log"})
 
         # Without alias
-        idata = model.fit(tune=100, draws=100, chains=2, random_seed=1234, initvals=initvals)
+        idata = model.fit(tune=100, draws=100, chains=2, random_seed=1234)
         # Test default target
         result = plot_predictions(model, idata, "x", target=target)
         assert isinstance(result, Figure)
@@ -316,7 +316,7 @@ class TestPredictions:
         # With alias
         alias = {"alpha": {"Intercept": "sd_intercept", "x": "sd_x", "alpha": "sd_alpha"}}
         model.set_alias(alias)
-        idata = model.fit(tune=100, draws=100, chains=2, random_seed=1234, initvals=initvals)
+        idata = model.fit(tune=100, draws=100, chains=2, random_seed=1234)
 
         # Test user supplied target argument
         result = plot_predictions(model, idata, "x", target="alpha")
