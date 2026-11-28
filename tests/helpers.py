@@ -1,13 +1,14 @@
+from pathlib import Path
 from functools import partial
-
 import numpy as np
 import pandas as pd
 import pymc as pm
 from pytensor.graph.traversal import ancestors
 from scipy import special, stats
-
 import bambi as bmb
 from bambi.families.types import DimType, ParamSpec, ResponseType
+
+DATA_DIR = Path(__file__).parent / "data"
 
 
 def assert_ip_dlogp(model: bmb.Model) -> bool:

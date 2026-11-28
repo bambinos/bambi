@@ -147,6 +147,9 @@ target-version = ["py312"]
 
 [tool.pytest.ini_options]
 addopts = "-p no:warnings"
+markers = [
+    "real_sampling: requires an actual inference algorithm rather than mocked sampling",
+]
 
 
 [tool.pylint.main]
