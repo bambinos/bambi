@@ -3,7 +3,9 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
-from seaborn.objects import Plot
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 
 import bambi as bmb
 from bambi.interpret import plot_comparisons, plot_predictions, plot_slopes
@@ -12,6 +14,32 @@ from bambi.interpret.plots import PlottingConfig, plot
 
 # Render plots to a buffer instead of rendering to stddout
 matplotlib.use("Agg")
+
+
+@pytest.fixture
+def nonlinear_interpret_fixture(mock_pymc_sample):
+    data = pd.DataFrame(
+        {
+            "x": [0.0, 0.5, 1.0, 1.5, 2.0, 2.5],
+            "z": [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5],
+            "y": [1.8, 1.5, 1.3, 1.2, 1.1, 1.0],
+        }
+    )
+    formula = bmb.Formula(
+        "y ~ a + b * exp(-x)",
+        "a ~ 1 + z",
+        nlpars=("a", "b"),
+    )
+    priors = {
+        "a": {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+            "z": bmb.Prior("Normal", mu=0, sigma=1),
+        },
+        "b": bmb.Prior("Normal", mu=0, sigma=1),
+    }
+    model = bmb.Model(formula, data, priors=priors, center_predictors=False)
+    idata = model.fit(draws=4, chains=2)
+    return model, idata
 
 
 def summarize_draws(draws, prob, dims=("chain", "draw")):
@@ -25,9 +53,94 @@ def summarize_draws(draws, prob, dims=("chain", "draw")):
 
 
 # Improvement:
-# * Test the actual plots are what we are indeed the desired result.
+# * Test the actual plots are indeed the desired result.
 # * Test using the dictionary and the list gives the same plot
 # * Use the same function for different models, e.g. average by, transforms, etc.
+
+
+class TestNonlinearModels:
+    def test_covariates_include_expression_and_parameter_formula_inputs(
+        self, nonlinear_interpret_fixture
+    ):
+        model, _ = nonlinear_interpret_fixture
+
+        assert set(model.get_covariates()) == {"x", "z"}
+
+    @pytest.mark.parametrize(
+        "function, kwargs",
+        [
+            (predictions, {"conditional": {"x": [0.0, 1.0], "z": [-1.0, 1.0]}}),
+            (comparisons, {"contrast": {"x": [0.0, 1.0]}, "conditional": "z"}),
+            (slopes, {"wrt": {"x": 1.0}, "conditional": "z", "eps": 1e-6}),
+        ],
+    )
+    def test_effects(self, nonlinear_interpret_fixture, function, kwargs):
+        model, idata = nonlinear_interpret_fixture
+        posterior = idata.posterior.to_dataset().copy(deep=True)
+        for name, value in {"a_Intercept": 1.0, "a_z": 0.4, "b": 2.0}.items():
+            posterior[name] = posterior[name] * 0 + value
+        idata["posterior"] = posterior
+
+        summary = function(model, idata, **kwargs).summary
+        if function is predictions:
+            expected = 1.0 + 0.4 * summary.z + 2.0 * np.exp(-summary.x)
+            assert len(summary) == 4
+        elif function is comparisons:
+            expected = 2.0 * (np.exp(-1.0) - 1.0)
+        else:
+            expected = -2.0 * np.exp(-1.0)
+        np.testing.assert_allclose(summary.estimate, expected, rtol=1e-6)
+        for column in summary.filter(regex="^(lower_|upper_)"):
+            np.testing.assert_allclose(summary[column], expected, rtol=1e-6)
+
+    @pytest.mark.parametrize(
+        "function, kwargs",
+        [
+            (plot_predictions, {"conditional": "x"}),
+            (plot_comparisons, {"contrast": "x", "conditional": "z"}),
+            (plot_slopes, {"wrt": "x", "conditional": "z"}),
+        ],
+    )
+    def test_plots(self, nonlinear_interpret_fixture, function, kwargs):
+        model, idata = nonlinear_interpret_fixture
+
+        result = function(model, idata, **kwargs)
+
+        assert isinstance(result, Figure)
+
+    def test_predictions_with_proportion_response(self, mock_pymc_sample):
+        size = 4
+        data = pd.DataFrame(
+            {
+                "distance": [2.0, 3.0, 4.0, 5.0],
+                "attempts": [1443, 694, 455, 353],
+                "successes": [1346, 577, 337, 208],
+                "ball_radius": np.repeat((1.68 / 2) / 12, size),
+                "hole_radius": np.repeat((4.25 / 2) / 12, size),
+            }
+        )
+        formula = bmb.Formula(
+            "prop(successes, attempts) ~ "
+            "2 * normal_cdf("
+            "asin((hole_radius - ball_radius) / distance) / sigma_angle"
+            ") - 1",
+            nlpars=("sigma_angle",),
+        )
+        model = bmb.Model(
+            formula,
+            data,
+            family="binomial",
+            link="identity",
+            priors={
+                "sigma_angle": bmb.Prior("HalfNormal", sigma=0.5),
+            },
+        )
+        idata = model.fit(draws=4, chains=2)
+
+        result = predictions(model, idata, conditional={"distance": [2.0, 5.0, 10.0]})
+
+        assert result.summary["distance"].tolist() == [2.0, 5.0, 10.0]
+        assert result.summary["estimate"].is_monotonic_decreasing
 
 
 class TestCommon:
@@ -40,21 +153,21 @@ class TestCommon:
     def test_use_hdi(self, mtcars_fixture, target):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, "hp", "am", use_hdi=False)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_predictions(model, idata, ["hp", "cyl", "gear"], target=target, use_hdi=False)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_slopes(model, idata, "hp", "am", use_hdi=False)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     def test_hdi_prob(self, mtcars_fixture, target):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, "am", "hp", prob=0.8)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_predictions(model, idata, ["hp", "cyl", "gear"], target=target, prob=0.8)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_slopes(model, idata, "hp", "am", prob=0.8)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
         with pytest.raises(
             ValueError,
@@ -96,36 +209,128 @@ class TestCommon:
         model, idata = mtcars_fixture
         # Numeric main (uses Band) and categorical main (uses Range)
         result = plot_predictions(model, idata, "hp", prob=[0.5, 0.94])
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_predictions(model, idata, "gear", prob=[0.5, 0.94])
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_comparisons(model, idata, "hp", "am", prob=[0.5, 0.94])
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         result = plot_slopes(model, idata, "hp", "am", prob=[0.5, 0.94])
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
+
+    def test_none_prob_omits_credible_intervals(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+
+        for effect, args in (
+            (predictions, ("hp",)),
+            (comparisons, ("hp", "am")),
+            (slopes, ("hp", "am")),
+        ):
+            summary = effect(model, idata, *args, prob=None).summary
+            assert list(summary.filter(regex="^(lower|upper)_").columns) == []
+
+        for plot_effect, args in (
+            (plot_predictions, ("hp",)),
+            (plot_comparisons, ("hp", "am")),
+            (plot_slopes, ("hp", "am")),
+        ):
+            figure = plot_effect(model, idata, *args, prob=None)
+            assert isinstance(figure, Figure)
 
     def test_plot_customization(self, mtcars_fixture):
-        """Verify plots can be customized after creation without calling .show()."""
+        """Verify returned figures can be customized after creation."""
         model, idata = mtcars_fixture
 
         # Test plot_predictions
         plot = plot_predictions(model, idata, "hp")
-        assert isinstance(plot, Plot)
-        # Verify customization works (method chaining)
-        customized = plot.label(title="Custom Title", x="Horsepower")
-        assert isinstance(customized, Plot)
+        assert isinstance(plot, Figure)
+        plot.axes[0].set_title("Custom Title")
+        plot.axes[0].set_xlabel("Horsepower")
+        assert plot.axes[0].get_title() == "Custom Title"
+        assert plot.axes[0].get_xlabel() == "Horsepower"
 
         # Test plot_comparisons
         plot = plot_comparisons(model, idata, "hp", "am")
-        assert isinstance(plot, Plot)
-        customized = plot.label(title="Custom Comparison")
-        assert isinstance(customized, Plot)
+        assert isinstance(plot, Figure)
+        plot.axes[0].set_title("Custom Comparison")
+        assert plot.axes[0].get_title() == "Custom Comparison"
 
         # Test plot_slopes
         plot = plot_slopes(model, idata, "hp", "am")
-        assert isinstance(plot, Plot)
-        customized = plot.label(title="Custom Slopes")
-        assert isinstance(customized, Plot)
+        assert isinstance(plot, Figure)
+        plot.axes[0].set_title("Custom Slopes")
+        assert plot.axes[0].get_title() == "Custom Slopes"
+
+    def test_plot_accepts_matplotlib_targets(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+
+        axes_figure = Figure()
+        axes = axes_figure.subplots(1, 2, sharey=True)
+        assert plot_predictions(model, idata, "hp", on=axes[0]) is axes_figure
+        assert axes[0].get_xlabel() == "hp"
+        assert axes[1].get_xlabel() == ""
+
+        figure = Figure()
+        assert plot_predictions(model, idata, "hp", on=figure) is figure
+        assert figure.axes
+
+        parent_figure = Figure()
+        subfigure = parent_figure.subfigures()
+        assert plot_predictions(model, idata, "hp", on=subfigure) is parent_figure
+        assert subfigure.axes
+
+    def test_plot_uses_active_matplotlib_style(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+
+        with matplotlib.rc_context({"axes.facecolor": "#123456"}):
+            figure = plot_predictions(model, idata, "hp")
+
+        assert figure.axes[0].get_facecolor() == matplotlib.colors.to_rgba("#123456")
+
+    def test_group_legend_stays_within_figure(self):
+        """Figure-targeted seaborn legends are explicitly repositioned."""
+        data = pd.DataFrame(
+            {
+                "x": [0.0, 1.0, 0.0, 1.0],
+                "group": ["a", "a", "b", "b"],
+                "estimate": [0.0, 1.0, 0.2, 1.2],
+                "lower_94%": [-0.1, 0.9, 0.1, 1.1],
+                "upper_94%": [0.1, 1.1, 0.3, 1.3],
+            }
+        )
+
+        config = PlottingConfig.from_params(
+            ["x", "group"], fig_kwargs={"theme": {"figure.figsize": (12, 4)}}
+        )
+        figure = plot(data, config)
+        canvas = FigureCanvasAgg(figure)
+        canvas.draw()
+        legend_bbox = figure.legends[0].get_window_extent(canvas.get_renderer())
+
+        assert tuple(figure.get_size_inches()) == (12.0, 4.0)
+        assert 0.8 * figure.bbox.width <= legend_bbox.x0
+        assert legend_bbox.x1 <= figure.bbox.x1
+        assert figure.bbox.y0 <= legend_bbox.y0
+        assert legend_bbox.y1 <= figure.bbox.y1
+        interval_patches = figure.legends[0].findobj(
+            match=lambda artist: isinstance(artist, Rectangle)
+        )
+        assert len(interval_patches) == 2
+
+    def test_legend_can_be_disabled_with_fig_kwargs(self):
+        data = pd.DataFrame(
+            {
+                "x": [0.0, 1.0, 0.0, 1.0],
+                "group": ["a", "a", "b", "b"],
+                "estimate": [0.0, 1.0, 0.2, 1.2],
+                "lower_94%": [-0.1, 0.9, 0.1, 1.1],
+                "upper_94%": [0.1, 1.1, 0.3, 1.3],
+            }
+        )
+        config = PlottingConfig.from_params(["x", "group"], fig_kwargs={"legend": False})
+
+        figure = plot(data, config)
+
+        assert not figure.legends
 
     def test_panel_order_follows_data_order(self):
         pigs = [4602, 8437, 4817]
@@ -142,9 +347,9 @@ class TestCommon:
             ["Time", "Pig"], subplot_kwargs={"main": "Time", "panel": "Pig"}
         )
 
-        result = plot(data, config).plot()
+        figure = plot(data, config)
 
-        assert [ax.get_title() for ax in result._figure.axes] == [str(pig) for pig in pigs]
+        assert [ax.get_title() for ax in figure.axes] == [str(pig) for pig in pigs]
 
 
 class TestPredictions:
@@ -166,7 +371,22 @@ class TestPredictions:
     def test_basic(self, mtcars_fixture, covariates, target):
         model, idata = mtcars_fixture
         result = plot_predictions(model, idata, covariates, target=target)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
+
+    def test_binomial_predictions_use_one_trial(self, data_beetle, mock_pymc_sample):
+        model = bmb.Model("p(y, n) ~ x", data_beetle, family="binomial")
+        idata = model.fit(chains=2)
+
+        result = predictions(model, idata, conditional="x")
+        assert (result.summary["n"] == 1).all()
+        assert isinstance(plot_predictions(model, idata, conditional="x"), Figure)
+
+    def test_binomial_predictions_keep_literal_trials(self, data_beetle, mock_pymc_sample):
+        model = bmb.Model("p(y, 62) ~ x", data_beetle, family="binomial")
+        idata = model.fit(chains=2)
+
+        result = predictions(model, idata, conditional="x")
+        assert "n" not in result.summary
 
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     @pytest.mark.parametrize(
@@ -181,7 +401,7 @@ class TestPredictions:
     def test_with_groups(self, mtcars_fixture, covariates, target):
         model, idata = mtcars_fixture
         result = plot_predictions(model, idata, covariates, target=target)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     @pytest.mark.parametrize(
@@ -191,7 +411,7 @@ class TestPredictions:
     def test_with_group_and_panel(self, mtcars_fixture, covariates, target):
         model, idata = mtcars_fixture
         result = plot_predictions(model, idata, covariates, target=target)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     @pytest.mark.parametrize(
@@ -204,7 +424,7 @@ class TestPredictions:
     def test_with_user_values(self, mtcars_fixture, conditional, target):
         model, idata = mtcars_fixture
         result = plot_predictions(model, idata, conditional=conditional, target=target)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("average_by", ["am", "drat", ["am", "drat"]])
     def test_average_by(self, mtcars_fixture, average_by):
@@ -212,11 +432,11 @@ class TestPredictions:
 
         # grid of values with average_by
         result = plot_predictions(model, idata, ["hp", "am", "drat"], average_by)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
         # unit level with average by covariates
         result = plot_predictions(model, idata, None, average_by)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("average_by", ["am", ["am", "drat"], "all"])
     def test_average_by_summarizes_averaged_draws(self, mtcars_fixture, average_by):
@@ -228,7 +448,7 @@ class TestPredictions:
         unit = predictions(model, idata, conditional, prob=0.9)
         result = predictions(model, idata, conditional, average_by=average_by, prob=0.9)
 
-        mu = unit.draws.posterior["mu"]
+        mu = unit.draws.predictions["mu"]
         by = [] if average_by == "all" else np.atleast_1d(average_by).tolist()
         for _, row in result.summary.iterrows():
             mask = (unit.summary[by] == row[by]).all(axis=1)
@@ -246,7 +466,7 @@ class TestPredictions:
             target=target,
             fig_kwargs={"sharey": True, "theme": {"font.size": 12}},
         )
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     def test_subplot_kwargs(self, mtcars_fixture, target):
@@ -258,7 +478,7 @@ class TestPredictions:
             target=target,
             subplot_kwargs={"main": "hp", "group": "drat", "panel": "drat"},
         )
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     @pytest.mark.parametrize(
@@ -272,7 +492,7 @@ class TestPredictions:
     def test_transforms(self, mtcars_fixture, transforms, target):
         model, idata = mtcars_fixture
         result = plot_predictions(model, idata, ["hp"], target=target, transforms=transforms)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("target", ["mean", "y"])
     def test_multiple_outputs_with_alias(self, target):
@@ -287,38 +507,31 @@ class TestPredictions:
 
         formula = bmb.Formula("y ~ x", "alpha ~ x")
         model = bmb.Model(formula, data_gamma, family="gamma")
+        initvals = {"Intercept_centered": 1 / y.mean()}
 
         # Without alias
-        idata = model.fit(tune=100, draws=100, random_seed=1234)
+        idata = model.fit(tune=100, draws=100, random_seed=1234, initvals=initvals)
         # Test default target
         result = plot_predictions(model, idata, "x", target=target)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
         # Test user supplied target argument
         result = plot_predictions(model, idata, "x", target="alpha")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
         # With alias
         alias = {"alpha": {"Intercept": "sd_intercept", "x": "sd_x", "alpha": "sd_alpha"}}
         model.set_alias(alias)
-        idata = model.fit(tune=100, draws=100, random_seed=1234)
+        idata = model.fit(tune=100, draws=100, random_seed=1234, initvals=initvals)
 
         # Test user supplied target argument
         result = plot_predictions(model, idata, "x", target="alpha")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_group_effects(self, sleep_study):
         model, idata = sleep_study
 
-        # contains new unseen data
-        result = plot_predictions(model, idata, ["Days", "Subject"], sample_new_groups=True)
-        assert isinstance(result, Plot)
-
-        with pytest.raises(
-            ValueError,
-            match="There are new groups for the factors \('Subject',\) and 'sample_new_groups' is False.",
-        ):
-            # default: sample_new_groups=None, normalized to False
-            plot_predictions(model, idata, ["Days", "Subject"])
+        result = plot_predictions(model, idata, ["Days", "Subject"])
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "covariates",
@@ -331,7 +544,7 @@ class TestPredictions:
     def test_categorical_response(self, food_choice, covariates):
         model, idata = food_choice
         result = plot_predictions(model, idata, covariates)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_categorical_response_summary_keeps_all_categories(self, food_choice):
         model, idata = food_choice
@@ -343,18 +556,31 @@ class TestPredictions:
         assert (summary.groupby("length")["choice_dim"].nunique() == 3).all()
         np.testing.assert_allclose(summary.groupby("length")["estimate"].sum(), 1)
 
+    @pytest.mark.parametrize(
+        "group, label", [(None, "choice"), ("choice", "choice"), ("choice_dim", "choice_dim")]
+    )
+    def test_categorical_response_uses_response_name_in_plot(self, food_choice, group, label):
+        model, idata = food_choice
+        subplot_kwargs = None
+        if group is not None:
+            subplot_kwargs = {"main": "length", "group": group}
+
+        figure = plot_predictions(model, idata, "length", subplot_kwargs=subplot_kwargs)
+
+        assert figure.legends[0].get_title().get_text() == label
+
     def test_term_transformations(self, formulae_transform, nonformulae_transform):
         model, idata = formulae_transform
 
         # Test that the plot works with a formulae transformation
         result = plot_predictions(model, idata, ["x2", "x1"])
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
         model, idata = nonformulae_transform
 
         # Test that the plot works with a non-formulae transformation
         result = plot_predictions(model, idata, "x1")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_same_variable_conditional_and_group(self, mtcars_fixture):
         model, idata = mtcars_fixture
@@ -367,17 +593,17 @@ class TestPredictions:
             conditional="am",
             subplot_kwargs={"main": "am", "group": "am"},
         )
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_distributional_target(self, distributional_fixture):
         model, idata = distributional_fixture
         result = plot_predictions(model, idata, "x", target="alpha")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_integer_predictor(self, integer_data_fixture):
         model, idata = integer_data_fixture
         result = plot_predictions(model, idata, "x_int")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
 
 class TestComparisons:
@@ -393,7 +619,7 @@ class TestComparisons:
     def test_basic(self, mtcars_fixture, contrast, conditional):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, contrast, conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "contrast, conditional",
@@ -405,7 +631,7 @@ class TestComparisons:
     def test_with_groups(self, mtcars_fixture, contrast, conditional):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, contrast, conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "conditional",
@@ -414,7 +640,7 @@ class TestComparisons:
     def test_with_group_and_panel(self, mtcars_fixture, conditional):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, "hp", conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "contrast, conditional",
@@ -429,7 +655,7 @@ class TestComparisons:
     def test_with_user_values(self, mtcars_fixture, contrast, conditional):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, contrast, conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "contrast, conditional, subplot_kwargs",
@@ -440,7 +666,7 @@ class TestComparisons:
         result = plot_comparisons(
             model, idata, contrast, conditional, subplot_kwargs=subplot_kwargs
         )
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "contrast, conditional, transforms",
@@ -452,7 +678,7 @@ class TestComparisons:
     def test_transforms(self, mtcars_fixture, contrast, conditional, transforms):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, contrast, conditional, transforms=transforms)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("average_by", ["am", "drat", ["am", "drat"]])
     def test_average_by(self, mtcars_fixture, average_by):
@@ -460,18 +686,17 @@ class TestComparisons:
 
         # grid of values with average_by
         result = plot_comparisons(model, idata, "hp", ["am", "drat"], average_by)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
         # unit level with average by
         result = plot_comparisons(model, idata, "hp", None, average_by)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_group_effects(self, sleep_study):
         model, idata = sleep_study
 
-        # contains new unseen data
-        result = plot_comparisons(model, idata, "Days", "Subject", sample_new_groups=True)
-        assert isinstance(result, Plot)
+        result = plot_comparisons(model, idata, "Days", "Subject")
+        assert isinstance(result, Figure)
         # user passed values seen in observed data
         result = plot_comparisons(
             model,
@@ -479,14 +704,7 @@ class TestComparisons:
             contrast={"Days": [2, 4]},
             conditional={"Subject": [308, 335, 352, 372]},
         )
-        assert isinstance(result, Plot)
-
-        with pytest.raises(
-            ValueError,
-            match="There are new groups for the factors \('Subject',\) and 'sample_new_groups' is False.",
-        ):
-            # default: sample_new_groups=None, normalized to False
-            plot_comparisons(model, idata, "Days", "Subject")
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "contrast, conditional",
@@ -498,7 +716,7 @@ class TestComparisons:
     def test_categorical_response(self, food_choice, contrast, conditional):
         model, idata = food_choice
         result = plot_comparisons(model, idata, contrast, conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_categorical_response_multiple_comparison_summary(self, food_choice):
         model, idata = food_choice
@@ -520,7 +738,7 @@ class TestComparisons:
         conditional = {"am": [0, 1], "drat": [3, 4]}
         low = predictions(model, idata, {"hp": [100], **conditional})
         high = predictions(model, idata, {"hp": [150], **conditional})
-        diff = high.draws.posterior["mu"] - low.draws.posterior["mu"]
+        diff = high.draws.predictions["mu"] - low.draws.predictions["mu"]
 
         result = comparisons(
             model, idata, {"hp": [100, 150]}, conditional, average_by="am", prob=0.9
@@ -536,12 +754,12 @@ class TestComparisons:
     def test_comparison_types(self, mtcars_fixture, comparison):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, "hp", "am", comparison=comparison)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_target_response(self, mtcars_fixture):
         model, idata = mtcars_fixture
         result = plot_comparisons(model, idata, "hp", "am", target="mpg")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_custom_callable(self, mtcars_fixture):
         model, idata = mtcars_fixture
@@ -550,12 +768,12 @@ class TestComparisons:
             return contrast - 2 * reference
 
         result = plot_comparisons(model, idata, "hp", "am", comparison=my_comparison)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_integer_contrast(self, integer_data_fixture):
         model, idata = integer_data_fixture
         result = plot_comparisons(model, idata, "x_int", "x_float")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
 
 class TestSlopes:
@@ -569,7 +787,7 @@ class TestSlopes:
         model, idata = mtcars_fixture
         # numeric wrt & categorical conditional
         result = plot_slopes(model, idata, "hp", "am")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "wrt, conditional",
@@ -581,7 +799,7 @@ class TestSlopes:
     def test_with_groups(self, mtcars_fixture, wrt, conditional):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, wrt, conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "conditional",
@@ -590,7 +808,7 @@ class TestSlopes:
     def test_with_group_and_panel(self, mtcars_fixture, conditional):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, "hp", conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "wrt, conditional",
@@ -602,13 +820,13 @@ class TestSlopes:
     def test_with_user_values(self, mtcars_fixture, wrt, conditional):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, wrt, conditional)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("slope", ["dydx", "dyex", "eyex", "eydx"])
     def test_elasticity(self, mtcars_fixture, slope):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, "hp", "drat", slope=slope)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "wrt, conditional, subplot_kwargs",
@@ -617,7 +835,7 @@ class TestSlopes:
     def test_subplot_kwargs(self, mtcars_fixture, wrt, conditional, subplot_kwargs):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, wrt, conditional, subplot_kwargs=subplot_kwargs)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
         "wrt, conditional, transforms",
@@ -629,7 +847,7 @@ class TestSlopes:
     def test_transforms(self, mtcars_fixture, wrt, conditional, transforms):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, wrt, conditional, transforms=transforms)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("average_by", ["am", "drat", ["am", "drat"]])
     def test_average_by(self, mtcars_fixture, average_by):
@@ -637,11 +855,11 @@ class TestSlopes:
 
         # grid of values with average_by
         result = plot_slopes(model, idata, "hp", ["am", "drat"], average_by)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
         # unit level with average by
         result = plot_slopes(model, idata, "hp", None, average_by)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_average_by_summarizes_averaged_draws(self, mtcars_fixture):
         model, idata = mtcars_fixture
@@ -651,7 +869,7 @@ class TestSlopes:
 
         # Rebuild the slope draws of each grid row from the predictions on the grid
         grid = result.draws["data"].to_dataset().to_dataframe()
-        mu = result.draws.posterior["mu"]
+        mu = result.draws.predictions["mu"]
         at_x = np.flatnonzero(grid["hp"] == 150)
         at_x_eps = np.flatnonzero(grid["hp"] != 150)
         dydx = (mu.isel(__obs__=at_x_eps).values - mu.isel(__obs__=at_x).values) / eps
@@ -667,30 +885,22 @@ class TestSlopes:
     def test_group_effects(self, sleep_study):
         model, idata = sleep_study
 
-        # contains new unseen data
-        result = plot_slopes(model, idata, "Days", "Subject", sample_new_groups=True)
-        assert isinstance(result, Plot)
+        result = plot_slopes(model, idata, "Days", "Subject")
+        assert isinstance(result, Figure)
         # user passed values seen in observed data
         result = plot_slopes(model, idata, wrt={"Days": 2}, conditional={"Subject": [308]})
-        assert isinstance(result, Plot)
-
-        with pytest.raises(
-            ValueError,
-            match="There are new groups for the factors \('Subject',\) and 'sample_new_groups' is False.",
-        ):
-            # default: sample_new_groups=None, normalized to False
-            plot_slopes(model, idata, "Days", "Subject")
+        assert isinstance(result, Figure)
 
     def test_categorical_response(self, food_choice):
         model, idata = food_choice
         # Only numeric wrt is supported
         result = plot_slopes(model, idata, "length", "sex")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_target_response(self, mtcars_fixture):
         model, idata = mtcars_fixture
         result = plot_slopes(model, idata, "hp", "am", target="mpg")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_custom_callable(self, mtcars_fixture):
         model, idata = mtcars_fixture
@@ -699,9 +909,9 @@ class TestSlopes:
             return derivative * 2
 
         result = plot_slopes(model, idata, "hp", "drat", slope=my_slope)
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
 
     def test_integer_wrt(self, integer_data_fixture):
         model, idata = integer_data_fixture
         result = plot_slopes(model, idata, "x_int", "x_float")
-        assert isinstance(result, Plot)
+        assert isinstance(result, Figure)
