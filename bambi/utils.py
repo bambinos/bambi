@@ -5,9 +5,8 @@ import textwrap
 
 import formulae as fm
 import numpy as np
+import pandas as pd
 from xarray import DataTree
-
-from bambi.transformations import HSGP
 
 
 def listify(obj):
@@ -17,8 +16,7 @@ def listify(obj):
     """
     if obj is None:
         return []
-    else:
-        return obj if isinstance(obj, (list, tuple, type(None))) else [obj]
+    return obj if isinstance(obj, (list, tuple, type(None))) else [obj]
 
 
 def indentify(string: str, n: int = 2) -> str:
@@ -111,55 +109,6 @@ def clean_formula_lhs(x):
     return x[position + 1 :]
 
 
-def get_aliased_name(term):
-    """Get the aliased name of a model term
-
-    Model terms have a name and, optionally, an alias. The alias is used as the "name" if it's
-    available. This is a helper that returns the right "name".
-
-    Parameters
-    ----------
-    term : BaseTerm
-        The term.
-
-    Returns
-    -------
-    str
-        The aliased name.
-    """
-    return term.alias if term.alias else term.name
-
-
-def is_single_component(term) -> bool:
-    """Determines if formulae term contains a single component."""
-    return hasattr(term, "components") and len(term.components) == 1
-
-
-def is_call_component(component) -> bool:
-    """Determines if formulae component is the result of a function call."""
-    return isinstance(component, fm.terms.call.Call)
-
-
-def is_stateful_transform(component):
-    """Determines if formulae call component is a stateful transformation."""
-    return component.call.stateful_transform is not None
-
-
-def is_hsgp_term(term):
-    """Determines if formulae term represents an HSGP term
-
-    Bambi uses this function to detect HSGP terms and treat them in a different way.
-    """
-    if not is_single_component(term):
-        return False
-    component = term.components[0]
-    if not is_call_component(component):
-        return False
-    if not is_stateful_transform(component):
-        return False
-    return isinstance(component.call.stateful_transform, HSGP)
-
-
 def remove_common_intercept(dm: fm.matrices.DesignMatrices) -> fm.matrices.DesignMatrices:
     """Removes the intercept from the common design matrix
 
@@ -173,10 +122,79 @@ def remove_common_intercept(dm: fm.matrices.DesignMatrices) -> fm.matrices.Desig
     return dm
 
 
-def response_evaluate_new_data(model, data):
-    return model.response_term.evaluate_new_data(data)
-
-
 def as_dataset(group):
     """Return a Dataset from either a DataTree group or a Dataset."""
-    return group.ds if isinstance(group, DataTree) else group
+    return group.to_dataset() if isinstance(group, DataTree) else group
+
+
+def prepare_new_data(
+    model,
+    data: pd.DataFrame,
+    include_response: bool = False,
+) -> pd.DataFrame:
+    """Prepare new data for prediction or log likelihood evaluation.
+
+    Parameters
+    ----------
+    model : Model
+        Model whose parsed terms and expressions identify the required inputs.
+    data : pandas.DataFrame
+        New data. Missing grouping-factor values represent unknown groups.
+    include_response : bool, optional
+        Whether to check response inputs, as needed for log likelihood evaluation.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Prepared data. The supplied DataFrame is not modified.
+
+    Raises
+    ------
+    ValueError
+        If data is not a DataFrame, required inputs contain missing values, or data is empty.
+
+    Examples
+    --------
+    Missing grouping-factor values are allowed when predicting:
+
+    >>> from bambi import Model
+    >>> training = pd.DataFrame(
+    ...     {"y": [1, 2, 1, 2], "x": [1, 2, 3, 4], "group": ["a", "a", "b", "b"]}
+    ... )
+    >>> model = Model("y ~ x + (1 | group)", training)
+    >>> data = pd.DataFrame({"x": [1, 2], "group": ["a", None]})
+    >>> prepared = prepare_new_data(model, data)
+    >>> prepared.index.tolist()
+    [0, 1]
+    """
+    if not isinstance(data, pd.DataFrame):
+        raise ValueError("'data' must be a pandas DataFrame.")
+
+    object_columns = list(data.select_dtypes("object").columns)
+    categorical = model.data.select_dtypes("category").columns.intersection(data.columns)
+    to_convert = list(set(object_columns) | set(categorical))
+    if to_convert:
+        data = data.copy()
+        data[to_convert] = data[to_convert].apply(lambda x: x.astype("category"))
+
+    data_vars = set()
+    for parameter in model.parameter_graph.expression_nodes.values():
+        data_vars.update(parameter.data_names)
+
+    if include_response:
+        data_vars.update(model.response_term.term.var_names)
+
+    for term in model.get_terms().values():
+        if hasattr(term, "factor"):
+            data_vars.update(term.expr.var_names)
+        else:
+            data_vars.update(term.var_names)
+
+    columns = list(data_vars & set(data.columns))
+    incomplete = data[columns].isna().any(axis=1)
+    if incomplete.any():
+        raise ValueError(f"'data' contains {incomplete.sum()} incomplete rows.")
+    if len(data) == 0:
+        raise ValueError("'data' does not contain any complete observation.")
+
+    return data

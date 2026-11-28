@@ -4,7 +4,7 @@ import bambi as bmb
 import numpy as np
 import pymc as pm
 import pandas as pd
-from scipy import special
+import pytensor.tensor as pt
 
 
 def test_prior_class():
@@ -14,6 +14,41 @@ def test_prior_class():
     assert prior.args["taste"] == -10
     prior.update(taste=-100, return_to_store=1)
     assert prior.args["return_to_store"] == 1
+
+
+@pytest.mark.parametrize("shape", [(1,), (1, 1), (1, 3), (3, 1)])
+@pytest.mark.parametrize("update", [False, True])
+def test_prior_preserves_array_axes(shape, update):
+    value = np.arange(np.prod(shape)).reshape(shape)
+    prior = bmb.Prior("Normal", mu=0 if update else value, sigma=1)
+    if update:
+        prior.update(mu=value)
+    np.testing.assert_array_equal(prior.args["mu"], value)
+    assert prior.args["mu"].shape == shape
+
+
+@pytest.mark.parametrize("shape", [(1,), (1, 1)])
+@pytest.mark.parametrize("target", ["Intercept", "continuous2", "1|categorical1", "sigma"])
+def test_singleton_prior_arguments(data_random_n100, shape, target):
+    sigma = np.ones(shape)
+    if target == "sigma":
+        prior = bmb.Prior("HalfNormal", sigma=sigma)
+    else:
+        if target == "1|categorical1":
+            sigma = bmb.Prior("HalfNormal", sigma=sigma)
+        prior = bmb.Prior("Normal", mu=np.zeros(shape), sigma=sigma)
+    model = bmb.Model(
+        "continuous1 ~ continuous2 + (1|categorical1)",
+        data_random_n100,
+        priors={target: prior},
+        noncentered=False,
+        center_predictors=False,
+    )
+    model.build()
+    pm_model = model.backend.model
+    expected_shape = (4,) if target == "1|categorical1" else ()
+    assert tuple(pm_model[target].shape.eval()) == expected_shape
+    assert np.isfinite(pm_model.compile_logp()(pm_model.initial_point()))
 
 
 def test_likelihood_class():
@@ -69,7 +104,7 @@ def test_family_bad_priors(data_random_n100):
     likelihood = bmb.Likelihood("Normal", params=["mu", "sigma"], parent="mu")
     family = bmb.Family("MyNormal", likelihood, "identity")
     # Required prior is missing
-    with pytest.raises(ValueError, match="The component 'sigma' needs a prior."):
+    with pytest.raises(ValueError, match="The parameter 'sigma' needs a prior."):
         bmb.Model("continuous1 ~ continuous2", data_random_n100, family=family)
 
     # bmb.Prior is not a prior
@@ -86,10 +121,10 @@ def test_auto_scale(data_diabetes):
     # By default, should scale everything except custom bmb.Prior() objects
     priors = {"BP": bmb.Prior("Cauchy", alpha=1, beta=17.5)}
     model = bmb.Model("BMI ~ S1 + S2 + BP", data_diabetes, priors=priors)
-    parent_component = model.components[model.family.likelihood.parent]
-    p1 = parent_component.terms["S1"].prior
-    p2 = parent_component.terms["S2"].prior
-    p3 = parent_component.terms["BP"].prior
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    p1 = parent_parameter.terms["S1"].prior
+    p2 = parent_parameter.terms["S2"].prior
+    p3 = parent_parameter.terms["BP"].prior
     assert p1.name == p2.name == "Normal"
     assert 0 < p1.args["sigma"] < 1
     assert p2.args["sigma"] > p1.args["sigma"]
@@ -99,12 +134,61 @@ def test_auto_scale(data_diabetes):
     # With auto_scale off, custom priors are considered.
     priors = {"BP": bmb.Prior("Cauchy", alpha=1, beta=17.5)}
     model = bmb.Model("BMI ~ S1 + S2 + BP", data_diabetes, priors=priors, auto_scale=False)
-    parent_component = model.components[model.family.likelihood.parent]
-    p2_off = parent_component.terms["S2"].prior
-    p3_off = parent_component.terms["BP"].prior
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    p2_off = parent_parameter.terms["S2"].prior
+    p3_off = parent_parameter.terms["BP"].prior
     assert p2_off.name == "Flat"
     assert "sigma" not in p2_off.args
     assert p3_off.name == "Cauchy"
+
+
+@pytest.mark.parametrize("family", ["gaussian", "t"])
+@pytest.mark.parametrize(
+    "response",
+    [
+        "censored(y, status)",
+        "truncated(y, lb=-2, ub=2)",
+        "truncated(y, lb=-2)",
+        "constrained(y, lb=-2, ub=2)",
+        "constrained(y, ub=2)",
+    ],
+)
+@pytest.mark.parametrize("explicit", [False, True], ids=["default", "explicit"])
+def test_scale_priors_with_response_metadata(family, response, explicit):
+    data = pd.DataFrame(
+        {
+            "y": [-1.5, -0.25, 0.5, 1.75],
+            "status": ["left", "none", "none", "right"],
+            "x": [-1.0, 0.0, 1.0, 2.0],
+        }
+    )
+
+    def get_prior_args(formula):
+        priors = None
+        if explicit:
+            priors = {
+                "Intercept": bmb.Prior("Normal", mu=2, sigma=3),
+                "x": bmb.Prior("Normal", mu=0, sigma=4),
+                "sigma": bmb.Prior("HalfNormal", sigma=5),
+            }
+        model = bmb.Model(formula, data, family=family, priors=priors)
+        parent = model.parameters[model.family.likelihood.parent]
+        intercept = parent.intercept_term.prior
+        slope = parent.common_terms["x"].prior
+        sigma = model.parameters["sigma"].prior
+        return np.array(
+            [
+                intercept.args["mu"],
+                intercept.args["sigma"],
+                slope.args["sigma"],
+                sigma.args["sigma"],
+            ]
+        )
+
+    baseline = get_prior_args("y ~ x")
+    transformed = get_prior_args(f"{response} ~ x")
+    assert np.isfinite(transformed).all()
+    np.testing.assert_allclose(transformed, baseline)
 
 
 def test_prior_str():
@@ -165,11 +249,13 @@ def test_family_link_unsupported():
 def test_custom_link(data_random_n100):
     likelihood = bmb.Likelihood("Bernoulli", parent="p")
     link = bmb.Link(
-        "my_logit", link=special.expit, linkinv=special.logit, linkinv_backend=pm.math.sigmoid
+        "my_logit",
+        inverse_link=lambda x: pt.zeros_like(x) + 0.25,
     )
     family = bmb.Family("bernoulli", likelihood, link)
     model = bmb.Model("binary_num ~ continuous1 + continuous2", data_random_n100, family=family)
     model.build()
+    assert np.allclose(model.backend.model["p"].eval(), 0.25)
 
 
 def test_family_bad_type():
@@ -194,7 +280,7 @@ def test_set_priors(data_random_n100):
 
     # Common
     model.set_priors(common=prior)
-    assert model.components[model.family.likelihood.parent].terms["continuous2"].prior == prior
+    assert model.parameters[model.family.likelihood.parent].terms["continuous2"].prior == prior
 
     # Group-specific
     with pytest.raises(ValueError, match="must have hyperpriors"):
@@ -202,7 +288,7 @@ def test_set_priors(data_random_n100):
 
     model.set_priors(group_specific=gp_prior)
     assert (
-        model.components[model.family.likelihood.parent].terms["1|categorical1"].prior == gp_prior
+        model.parameters[model.family.likelihood.parent].terms["1|categorical1"].prior == gp_prior
     )
 
     # By name
@@ -210,55 +296,55 @@ def test_set_priors(data_random_n100):
     model.set_priors(priors={"Intercept": prior})
     model.set_priors(priors={"continuous2": prior})
     model.set_priors(priors={"1|categorical1": gp_prior})
-    parent_component = model.components[model.family.likelihood.parent]
-    assert parent_component.terms["Intercept"].prior == prior
-    assert parent_component.terms["continuous2"].prior == prior
-    assert parent_component.terms["1|categorical1"].prior == gp_prior
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    assert parent_parameter.terms["Intercept"].prior == prior
+    assert parent_parameter.terms["continuous2"].prior == prior
+    assert parent_parameter.terms["1|categorical1"].prior == gp_prior
 
 
 def test_response_prior(data_random_n100):
     priors = {"sigma": bmb.Prior("Uniform", lower=0, upper=50)}
     model = bmb.Model("count2 ~ continuous1", data_random_n100, priors=priors)
     priors["sigma"].auto_scale = False  # the one in the model is set to False
-    assert model.constant_components["sigma"].prior == priors["sigma"]
+    assert model.marginal_parameters["sigma"].prior == priors["sigma"]
 
     priors = {"alpha": bmb.Prior("Uniform", lower=1, upper=20)}
     model = bmb.Model(
         "count2 ~ continuous1", data_random_n100, family="negativebinomial", priors=priors
     )
     priors["alpha"].auto_scale = False
-    assert model.constant_components["alpha"].prior == priors["alpha"]
+    assert model.marginal_parameters["alpha"].prior == priors["alpha"]
 
     priors = {"alpha": bmb.Prior("Uniform", lower=0, upper=50)}
     model = bmb.Model("count2 ~ continuous1", data_random_n100, family="gamma", priors=priors)
     priors["alpha"].auto_scale = False
-    assert model.constant_components["alpha"].prior == priors["alpha"]
+    assert model.marginal_parameters["alpha"].prior == priors["alpha"]
 
     priors = {"alpha": bmb.Prior("Uniform", lower=0, upper=50)}
     model = bmb.Model("count2 ~ continuous1", data_random_n100, family="gamma", priors=priors)
     priors["alpha"].auto_scale = False
-    assert model.constant_components["alpha"].prior == priors["alpha"]
+    assert model.marginal_parameters["alpha"].prior == priors["alpha"]
 
 
 def test_set_response_prior(data_random_n100):
     priors = {"sigma": bmb.Prior("Uniform", lower=0, upper=50)}
     model = bmb.Model("count2 ~ continuous1", data_random_n100)
     model.set_priors(priors)
-    assert model.constant_components["sigma"].prior == bmb.Prior(
+    assert model.marginal_parameters["sigma"].prior == bmb.Prior(
         "Uniform", False, lower=0, upper=50
     )
 
     priors = {"alpha": bmb.Prior("Uniform", lower=1, upper=20)}
     model = bmb.Model("count2 ~ continuous1", data_random_n100, family="negativebinomial")
     model.set_priors(priors)
-    assert model.constant_components["alpha"].prior == bmb.Prior(
+    assert model.marginal_parameters["alpha"].prior == bmb.Prior(
         "Uniform", False, lower=1, upper=20
     )
 
     priors = {"alpha": bmb.Prior("Uniform", lower=0, upper=50)}
     model = bmb.Model("count2 ~ continuous1", data_random_n100, family="gamma")
     model.set_priors(priors)
-    assert model.constant_components["alpha"].prior == bmb.Prior(
+    assert model.marginal_parameters["alpha"].prior == bmb.Prior(
         "Uniform", False, lower=0, upper=50
     )
 
@@ -275,31 +361,45 @@ def test_prior_shape():
     )
 
     model = bmb.Model("score ~ 0 + q", data)
-    parent_component = model.components[model.family.likelihood.parent]
-    assert parent_component.terms["q"].prior.args["mu"].shape == (5,)
-    assert parent_component.terms["q"].prior.args["sigma"].shape == (5,)
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    assert parent_parameter.terms["q"].prior.args["mu"].shape == (5,)
+    assert parent_parameter.terms["q"].prior.args["sigma"].shape == (5,)
 
     model = bmb.Model("score ~ q", data)
-    parent_component = model.components[model.family.likelihood.parent]
-    assert parent_component.terms["q"].prior.args["mu"].shape == (4,)
-    assert parent_component.terms["q"].prior.args["sigma"].shape == (4,)
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    assert parent_parameter.terms["q"].prior.args["mu"].shape == (4,)
+    assert parent_parameter.terms["q"].prior.args["sigma"].shape == (4,)
 
     model = bmb.Model("score ~ 0 + q:s", data)
-    parent_component = model.components[model.family.likelihood.parent]
-    assert parent_component.terms["q:s"].prior.args["mu"].shape == (15,)
-    assert parent_component.terms["q:s"].prior.args["sigma"].shape == (15,)
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    assert parent_parameter.terms["q:s"].prior.args["mu"].shape == (15,)
+    assert parent_parameter.terms["q:s"].prior.args["sigma"].shape == (15,)
 
     # "s" is automatically added to ensure full rank matrix
     model = bmb.Model("score ~ q:s", data)
-    parent_component = model.components[model.family.likelihood.parent]
-    assert parent_component.terms["Intercept"].prior.args["mu"].shape == ()
-    assert parent_component.terms["Intercept"].prior.args["sigma"].shape == ()
+    parent_parameter = model.parameters[model.family.likelihood.parent]
+    assert parent_parameter.terms["Intercept"].prior.args["mu"].shape == ()
+    assert parent_parameter.terms["Intercept"].prior.args["sigma"].shape == ()
 
-    assert parent_component.terms["s"].prior.args["mu"].shape == (2,)
-    assert parent_component.terms["s"].prior.args["sigma"].shape == (2,)
+    assert parent_parameter.terms["s"].prior.args["mu"].shape == (2,)
+    assert parent_parameter.terms["s"].prior.args["sigma"].shape == (2,)
 
-    assert parent_component.terms["q:s"].prior.args["mu"].shape == (12,)
-    assert parent_component.terms["q:s"].prior.args["sigma"].shape == (12,)
+    assert parent_parameter.terms["q:s"].prior.args["mu"].shape == (12,)
+    assert parent_parameter.terms["q:s"].prior.args["sigma"].shape == (12,)
+
+
+# Regression test for https://github.com/bambinos/bambi/issues/1088: Bernoulli models with a
+# logit or probit link failed to build when a numeric term spans several columns.
+@pytest.mark.parametrize("link", ["logit", "probit"])
+@pytest.mark.parametrize("term", ["poly(x, 2)", "bs(x, df=4)"])
+def test_auto_scale_logit_multicolumn_numeric_term(link, term):
+    rng = np.random.default_rng(1234)
+    data = pd.DataFrame({"x": rng.normal(size=100), "y": rng.integers(0, 2, size=100)})
+    model = bmb.Model(f"y ~ {term}", data, family="bernoulli", link=link)
+    term = model.parameters[model.family.likelihood.parent].terms[term]
+    expected = 1 / np.std(term.data, axis=0)
+    assert np.allclose(term.prior.args["mu"], np.zeros(term.data.shape[1]))
+    assert np.allclose(term.prior.args["sigma"], expected)
 
 
 # Regression test for https://github.com/bambinos/bambi/issues/1088: Bernoulli models with a
@@ -346,7 +446,8 @@ def test_custom_prior(data_random_n100):
     priors = {"continuous2": bmb.Prior("CustomPrior", mu=0, sigma=5, dist=CustomPrior)}
     model = bmb.Model("continuous1 ~ continuous2", data_random_n100, priors=priors)
     model.build()
-    assert model.backend.model.free_RVs[-1].str_repr() == "continuous2 ~ Normal(0, 5)"
+    coefficient = next(rv for rv in model.backend.model.free_RVs if rv.name == "continuous2")
+    assert coefficient.str_repr() == "continuous2 ~ Normal(0, 5)"
 
 
 def test_unused_prior_in_model_warns(data_random_n100):
@@ -392,8 +493,8 @@ def test_bare_prior_with_named_parent(data_random_n100, monkeypatch):
 
     intercept_prior.auto_scale = False
     slope_prior.auto_scale = False
-    assert model.components["mu"].terms["Intercept"].prior == intercept_prior
-    assert model.components["mu"].terms["continuous2"].prior == slope_prior
+    assert model.parameters["mu"].terms["Intercept"].prior == intercept_prior
+    assert model.parameters["mu"].terms["continuous2"].prior == slope_prior
 
 
 def test_set_bare_prior_with_named_parent(data_random_n100):
@@ -411,16 +512,26 @@ def test_set_bare_prior_with_named_parent(data_random_n100):
 
     intercept_prior.auto_scale = False
     slope_prior.auto_scale = False
-    assert model.components["mu"].terms["Intercept"].prior == intercept_prior
-    assert model.components["mu"].terms["continuous2"].prior == slope_prior
+    assert model.parameters["mu"].terms["Intercept"].prior == intercept_prior
+    assert model.parameters["mu"].terms["continuous2"].prior == slope_prior
 
 
-def test_unused_prior_nested_component(data_random_n100, monkeypatch):
+@pytest.mark.parametrize(
+    "formula, parameter_name",
+    [
+        (bmb.Formula("continuous1 ~ continuous2", "sigma ~ continuous2"), "sigma"),
+        (
+            bmb.Formula("continuous1 ~ a * continuous2", "a ~ continuous2", nlpars=("a",)),
+            "a",
+        ),
+        (bmb.Formula("continuous1 ~ a * continuous2", "a ~ 1", nlpars=("a",)), "a"),
+    ],
+)
+def test_unused_prior_nested_component(data_random_n100, monkeypatch, formula, parameter_name):
     monkeypatch.setattr(bmb.config, "UNUSED_PRIORS", "error")
     prior = bmb.Prior("Normal", mu=0, sigma=1)
-    formula = bmb.Formula("continuous1 ~ continuous2", "sigma ~ continuous2")
-    with pytest.raises(ValueError, match=r"sigma\.TYPO"):
-        bmb.Model(formula, data_random_n100, priors={"sigma": {"TYPO": prior}})
+    with pytest.raises(ValueError, match=rf"{parameter_name}\.TYPO"):
+        bmb.Model(formula, data_random_n100, priors={parameter_name: {"TYPO": prior}})
 
 
 def test_model_applies_bare_and_component_priors(data_random_n100, monkeypatch):
@@ -433,8 +544,8 @@ def test_model_applies_bare_and_component_priors(data_random_n100, monkeypatch):
         priors={"continuous2": prior, "sigma": {"continuous2": prior}},
     )
     prior.auto_scale = False  # the one in the model is set to False
-    assert model.components["mu"].terms["continuous2"].prior == prior
-    assert model.components["sigma"].terms["continuous2"].prior == prior
+    assert model.parameters["mu"].terms["continuous2"].prior == prior
+    assert model.parameters["sigma"].terms["continuous2"].prior == prior
 
 
 def test_set_priors_applies_bare_terms_with_several_components(data_random_n100):
@@ -445,7 +556,7 @@ def test_set_priors_applies_bare_terms_with_several_components(data_random_n100)
     model = bmb.Model(formula, data_random_n100)
     model.set_priors(priors={"continuous2": prior})
     prior.auto_scale = False
-    assert model.components["mu"].terms["continuous2"].prior == prior
+    assert model.parameters["mu"].terms["continuous2"].prior == prior
 
 
 @pytest.mark.parametrize(
@@ -467,8 +578,8 @@ def test_set_priors_common_key_matches_model(data_random_n100, priors, component
     via_set.set_priors(priors=priors)
 
     for name in ("Intercept", "continuous2"):
-        expected = via_init.components[component].terms[name].prior
-        assert via_set.components[component].terms[name].prior == expected
+        expected = via_init.parameters[component].terms[name].prior
+        assert via_set.parameters[component].terms[name].prior == expected
 
 
 def test_set_priors_dict_wins_over_arguments(data_random_n100):
@@ -479,7 +590,7 @@ def test_set_priors_dict_wins_over_arguments(data_random_n100):
     model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
     model.set_priors(priors={"common": keyed}, common=argued)
     keyed.auto_scale = False
-    assert model.components["mu"].terms["continuous2"].prior == keyed
+    assert model.parameters["mu"].terms["continuous2"].prior == keyed
 
 
 def test_group_specific_key_in_model(data_random_n100):
@@ -490,4 +601,4 @@ def test_group_specific_key_in_model(data_random_n100):
         priors={"group_specific": gs_prior},
     )
     gs_prior.auto_scale = False
-    assert model.components["mu"].terms["1|binary_cat"].prior == gs_prior
+    assert model.parameters["mu"].terms["1|binary_cat"].prior == gs_prior

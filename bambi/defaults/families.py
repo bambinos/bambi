@@ -1,13 +1,22 @@
 from bambi.defaults.utils import generate_family
-from bambi.families.univariate import (
+from bambi.families.builtin import (
+    AdjacentCategory,
     AsymmetricLaplace,
     Bernoulli,
     Beta,
     BetaBinomial,
     Binomial,
     Categorical,
+    ContinuationRatio,
     Cumulative,
+    CureExponential,
+    CureGamma,
+    CureLogNormal,
+    CureLogLogistic,
+    CureWeibullPH,
+    CureWeibull,
     ExGaussian,
+    DirichletMultinomial,
     Exponential,
     Gamma,
     Gaussian,
@@ -15,24 +24,38 @@ from bambi.families.univariate import (
     HurdleLogNormal,
     HurdleNegativeBinomial,
     HurdlePoisson,
-    NegativeBinomial,
     Laplace,
+    LogLogistic,
     LogNormal,
+    Multinomial,
+    NegativeBinomial,
+    OrderedBeta,
+    OrderedStereotype,
     Poisson,
     StoppingRatio,
     StudentT,
     VonMises,
     Wald,
     Weibull,
+    WeibullPH,
     ZeroInflatedBinomial,
     ZeroInflatedNegativeBinomial,
     ZeroInflatedPoisson,
+    ZeroOneInflatedBeta,
 )
-from bambi.families.multivariate import Multinomial, DirichletMultinomial
-
 
 # fmt: off
 BUILTIN_FAMILIES = {
+    "acat": {
+        "likelihood": {
+            "name": "AdjacentCategory",
+            "params": ["p", "threshold"],
+            "parent": "p",
+        },
+        "link": {"p": "logit", "threshold": "identity"},
+        "family": AdjacentCategory,
+        "default_priors": {"threshold": {"name": "Normal", "mu": 0, "sigma": 1}},
+    },
     "asymmetriclaplace": {
         "likelihood": {
             "name": "AsymmetricLaplace",
@@ -41,7 +64,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "b": "log", "kappa": "log"},
         "family": AsymmetricLaplace,
-        "default_priors": {"b": "HalfNormal", "kappa": "HalfNormal"}
+        "default_priors": {
+            "b": {"name": "HalfNormal", "sigma": 1},
+            "kappa": {"name": "HalfNormal", "sigma": 1},
+        },
     },
     "bernoulli": {
         "likelihood": {
@@ -60,7 +86,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "logit", "kappa": "log"},
         "family": Beta,
-        "default_priors": {"kappa": "HalfCauchy"},
+        "default_priors": {"kappa": {"name": "HalfCauchy", "beta": 1}},
     },
     "beta_binomial": {
         "likelihood": {
@@ -70,7 +96,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "logit", "kappa": "log"},
         "family": BetaBinomial,
-        "default_priors": {"kappa": "HalfCauchy"},
+        "default_priors": {"kappa": {"name": "HalfCauchy", "beta": 1}},
     },
     "binomial": {
         "likelihood": {
@@ -90,6 +116,16 @@ BUILTIN_FAMILIES = {
         "link": {"p": "softmax"},
         "family": Categorical,
     },
+    "cratio": {
+        "likelihood": {
+            "name": "ContinuationRatio",
+            "params": ["p", "threshold"],
+            "parent": "p",
+        },
+        "link": {"p": "logit", "threshold": "identity"},
+        "family": ContinuationRatio,
+        "default_priors": {"threshold": {"name": "Normal", "mu": 0, "sigma": 1}},
+    },
     "cumulative": {
         "likelihood": {
             "name": "Cumulative",
@@ -98,7 +134,86 @@ BUILTIN_FAMILIES = {
         },
         "link": {"p": "logit", "threshold": "identity"},
         "family": Cumulative,
-        "default_priors": {"threshold": "Normal"},
+        "default_priors": {
+            "threshold": {"name": "Normal", "mu": 0, "sigma": 1, "transform": "ordered"}
+        },
+    },
+    "cure_exponential": {
+        "likelihood": {
+            "name": "CureExponential",
+            "params": ["mu", "cure"],
+            "parent": "mu",
+        },
+        "link": {"mu": "log", "cure": "logit"},
+        "family": CureExponential,
+        "default_priors": {
+            "cure": {"name": "Beta", "alpha": 2, "beta": 2},
+        },
+    },
+    "cure_gamma": {
+        "likelihood": {
+            "name": "CureGamma",
+            "params": ["mu", "alpha", "cure"],
+            "parent": "mu",
+        },
+        "link": {"mu": "log", "alpha": "log", "cure": "logit"},
+        "family": CureGamma,
+        "default_priors": {
+            "alpha": {"name": "HalfCauchy", "beta": 1},
+            "cure": {"name": "Beta", "alpha": 2, "beta": 2},
+        },
+    },
+    "cure_lognormal": {
+        "likelihood": {
+            "name": "CureLogNormal",
+            "params": ["mu", "sigma", "cure"],
+            "parent": "mu",
+        },
+        "link": {"mu": "identity", "sigma": "log", "cure": "logit"},
+        "family": CureLogNormal,
+        "default_priors": {
+            "sigma": {"name": "HalfNormal", "sigma": 1},
+            "cure": {"name": "Beta", "alpha": 2, "beta": 2},
+        },
+    },
+    "cure_loglogistic": {
+        "likelihood": {
+            "name": "CureLogLogistic",
+            "params": ["mu", "alpha", "cure"],
+            "parent": "mu",
+        },
+        "link": {"mu": "identity", "alpha": "log", "cure": "logit"},
+        "family": CureLogLogistic,
+        "default_priors": {
+            "alpha": {"name": "HalfNormal", "sigma": 1},
+            "cure": {"name": "Beta", "alpha": 2, "beta": 2},
+        },
+    },
+    "cure_weibull_ph": {
+        "likelihood": {
+            "name": "CureWeibull",
+            "params": ["lam", "alpha", "cure"],
+            "parent": "lam",
+        },
+        "link": {"lam": "log", "alpha": "log", "cure": "logit"},
+        "family": CureWeibullPH,
+        "default_priors": {
+            "alpha": {"name": "HalfCauchy", "beta": 1},
+            "cure": {"name": "Beta", "alpha": 2, "beta": 2},
+        },
+    },
+    "cure_weibull": {
+        "likelihood": {
+            "name": "CureWeibull",
+            "params": ["mu", "alpha", "cure"],
+            "parent": "mu",
+        },
+        "link": {"mu": "log", "alpha": "log", "cure": "logit"},
+        "family": CureWeibull,
+        "default_priors": {
+            "alpha": {"name": "HalfCauchy", "beta": 1},
+            "cure": {"name": "Beta", "alpha": 2, "beta": 2},
+        },
     },
     "dirichlet_multinomial": {
         "likelihood": {
@@ -117,7 +232,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "sigma": "log", "nu": "log"},
         "family": ExGaussian,
-        "default_priors": {"sigma": "HalfNormal", "nu": "HalfNormal"},
+        "default_priors": {
+            "sigma": {"name": "HalfNormal", "sigma": 1},
+            "nu": {"name": "HalfNormal", "sigma": 1},
+        },
     },
     "exponential": {
         "likelihood": {
@@ -136,17 +254,27 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "inverse", "alpha": "log"},
         "family": Gamma,
-        "default_priors": {"alpha": "HalfCauchy"},
+        "default_priors": {"alpha": {"name": "HalfCauchy", "beta": 1}},
     },
-    "lognormal":{
-        "likelihood":{
-            "name":"LogNormal",
-            "params":["mu","sigma"],
-            "parent":"mu",
+    "lognormal": {
+        "likelihood": {
+            "name": "LogNormal",
+            "params": ["mu", "sigma"],
+            "parent": "mu",
         },
-        "link":{"mu":"identity","sigma":"log"},
-        "family":LogNormal,
-        "default_priors":{"sigma":"HalfNormal"},
+        "link": {"mu": "identity", "sigma": "log"},
+        "family": LogNormal,
+        "default_priors": {"sigma": {"name": "HalfNormal", "sigma": 1}},
+    },
+    "loglogistic": {
+        "likelihood": {
+            "name": "LogLogistic",
+            "params": ["mu", "alpha"],
+            "parent": "mu",
+        },
+        "link": {"mu": "identity", "alpha": "log"},
+        "family": LogLogistic,
+        "default_priors": {"alpha": {"name": "HalfNormal", "sigma": 1}},
     },
     "gaussian": {
         "likelihood": {
@@ -156,7 +284,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "sigma": "log"},
         "family": Gaussian,
-        "default_priors": {"sigma": "HalfNormal"}
+        "default_priors": {"sigma": {"name": "HalfNormal", "sigma": 1}}
     },
     "hurdle_gamma": {
         "likelihood": {
@@ -166,7 +294,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "alpha": "log", "psi": "logit"},
         "family": HurdleGamma,
-        "default_priors": {"alpha": "HalfCauchy", "psi": "Beta"}
+        "default_priors": {
+            "alpha": {"name": "HalfCauchy", "beta": 1},
+            "psi": {"name": "Beta", "alpha": 2, "beta": 2}
+        }
     },
     "hurdle_lognormal": {
         "likelihood": {
@@ -176,7 +307,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "sigma": "log", "psi": "logit"},
         "family": HurdleLogNormal,
-        "default_priors": {"sigma": "HalfNormal", "psi": "Beta"}
+        "default_priors": {
+            "sigma": {"name": "HalfNormal", "sigma": 1},
+            "psi": {"name": "Beta", "alpha": 2, "beta": 2}
+        }
     },
     "hurdle_negativebinomial": {
         "likelihood": {
@@ -186,7 +320,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "alpha": "log", "psi": "logit"},
         "family": HurdleNegativeBinomial,
-        "default_priors": {"alpha": "HalfCauchy", "psi": "Beta"}
+        "default_priors": {
+            "alpha": {"name": "HalfCauchy", "beta": 1}, 
+            "psi": {"name": "Beta", "alpha": 2, "beta": 2}
+        }
     },
     "hurdle_poisson": {
         "likelihood": {
@@ -196,7 +333,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "psi": "logit"},
         "family": HurdlePoisson,
-        "default_priors": {"psi": "Beta"},
+        "default_priors": {"psi": {"name": "Beta", "alpha": 2, "beta": 2}},
     },
     "multinomial": {
         "likelihood": {
@@ -215,7 +352,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "alpha": "log"},
         "family": NegativeBinomial,
-        "default_priors": {"alpha": "HalfCauchy"},
+        "default_priors": {"alpha": {"name": "HalfCauchy", "beta": 1}},
     },
     "laplace": {
         "likelihood": {
@@ -225,7 +362,34 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "b": "log"},
         "family": Laplace,
-        "default_priors": {"b": "HalfNormal"},
+        "default_priors": {"b": {"name": "HalfNormal", "sigma": 1}},
+    },
+    "ordered_beta": {
+        "likelihood": {
+            "name": "OrderedBeta",
+            "params": ["mu", "kappa", "cut0", "logdelta"],
+            "parent": "mu",
+        },
+        "link": {"mu": "logit", "kappa": "log", "cut0": "identity", "logdelta": "identity"},
+        "family": OrderedBeta,
+        "default_priors": {
+            "kappa": {"name": "HalfCauchy", "beta": 1},
+            "cut0": {"name": "Normal", "mu": -1, "sigma": 1.5},
+            "logdelta": {"name": "Normal", "mu": 0.3, "sigma": 1.1},
+        },
+    },
+    "osm": {
+        "likelihood": {
+            "name": "OrderedStereotype",
+            "params": ["p", "alpha", "delta"],
+            "parent": "p",
+        },
+        "link": {"p": "logit", "alpha": "identity", "delta": "softmax"},
+        "family": OrderedStereotype,
+        "default_priors": {
+            "alpha": {"name": "Normal", "mu": 0, "sigma": 1},
+            "delta": {"name": "Dirichlet", "a": 1},
+        },
     },
     "poisson": {
         "likelihood": {
@@ -244,7 +408,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"p": "logit", "threshold": "identity"},
         "family": StoppingRatio,
-        "default_priors": {"threshold": "Normal"},
+        "default_priors": {"threshold": {"name": "Normal", "mu": 0, "sigma": 1}},
     },
     "t": {
         "likelihood": {
@@ -254,7 +418,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "sigma": "log", "nu": "log"},
         "family": StudentT,
-        "default_priors": {"sigma": "HalfNormal", "nu": "Gamma"},
+        "default_priors": {
+            "sigma": {"name": "HalfNormal", "sigma": 1}, 
+            "nu": {"name": "Gamma", "alpha": 2, "beta": 0.1}
+        },
     },
     "vonmises": {
         "likelihood": {
@@ -264,7 +431,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "kappa": "log"},
         "family": VonMises,
-        "default_priors": {"kappa": "HalfNormal"},
+        "default_priors": {"kappa": {"name": "HalfNormal", "sigma": 1}},
     },
     "wald": {
         "likelihood": {
@@ -274,7 +441,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "inverse_squared", "lam": "log"},
         "family": Wald,
-        "default_priors": {"lam": "HalfCauchy"},
+        "default_priors": {"lam": {"name": "HalfCauchy", "beta": 1}},
     },
     "weibull": {
         "likelihood": {
@@ -284,7 +451,17 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "alpha": "log"},
         "family": Weibull,
-        "default_priors": {"alpha": "HalfCauchy"},
+        "default_priors": {"alpha": {"name": "HalfCauchy", "beta": 1}},
+    },
+    "weibull_ph": {
+        "likelihood": {
+            "name": "Weibull",
+            "params": ["lam", "alpha"],
+            "parent": "lam",
+        },
+        "link": {"lam": "log", "alpha": "log"},
+        "family": WeibullPH,
+        "default_priors": {"alpha": {"name": "HalfCauchy", "beta": 1}},
     },
     "zero_inflated_binomial": {
         "likelihood": {
@@ -294,7 +471,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"p": "logit", "psi": "logit"},
         "family": ZeroInflatedBinomial,
-        "default_priors": {"psi": "Beta"},
+        "default_priors": {"psi": {"name": "Beta", "alpha": 2, "beta": 2}},
     },
     "zero_inflated_negativebinomial": {
         "likelihood": {
@@ -304,7 +481,10 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "alpha": "log", "psi": "logit"},
         "family": ZeroInflatedNegativeBinomial,
-        "default_priors": {"alpha": "HalfCauchy", "psi": "Beta"},
+        "default_priors": {
+            "alpha": {"name": "HalfCauchy", "beta": 1}, 
+            "psi": {"name": "Beta", "alpha": 2, "beta": 2}
+        },
     },
     "zero_inflated_poisson": {
         "likelihood": {
@@ -314,8 +494,22 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "log", "psi": "logit"},
         "family": ZeroInflatedPoisson,
-        "default_priors": {"psi": "Beta"},
-    }
+        "default_priors": {"psi": {"name": "Beta", "alpha": 2, "beta": 2}},
+    },
+    "zero_one_inflated_beta": {
+        "likelihood": {
+            "name": "ZeroOneInflatedBeta",
+            "params": ["mu", "kappa", "zoi", "coi"],
+            "parent": "mu",
+        },
+        "link": {"mu": "logit", "kappa": "log", "zoi": "logit", "coi": "logit"},
+        "family": ZeroOneInflatedBeta,
+        "default_priors": {
+            "kappa": {"name": "HalfCauchy", "beta": 1},
+            "zoi": {"name": "Beta", "alpha": 1, "beta": 1},
+            "coi": {"name": "Beta", "alpha": 1, "beta": 1},
+        },
+    },
 }
 # fmt: on
 

@@ -1,16 +1,21 @@
-from collections import namedtuple
+from typing import NamedTuple
 
 from bambi.utils import multilinify, indentify
 
 
-DistSettings = namedtuple("DistSettings", ["params", "parent"])
+class DistSettings(NamedTuple):
+    params: tuple[str, ...]
+    parent: str
+
 
 DISTRIBUTIONS = {
+    "AdjacentCategory": DistSettings(params=("p", "threshold"), parent="p"),
     "Bernoulli": DistSettings(params=("p",), parent="p"),
     "Beta": DistSettings(params=("mu", "kappa"), parent="mu"),
     "BetaBinomial": DistSettings(params=("mu", "kappa"), parent="mu"),
     "Binomial": DistSettings(params=("p",), parent="p"),
     "Categorical": DistSettings(params=("p",), parent="p"),
+    "ContinuationRatio": DistSettings(params=("p", "threshold"), parent="p"),
     "Cumulative": DistSettings(params=("p", "threshold"), parent="p"),
     "DirichletMultinomial": DistSettings(params=("a",), parent="a"),
     "Gamma": DistSettings(params=("mu", "alpha"), parent="mu"),
@@ -18,6 +23,7 @@ DISTRIBUTIONS = {
     "Normal": DistSettings(params=("mu", "sigma"), parent="mu"),
     "NegativeBinomial": DistSettings(params=("mu", "alpha"), parent="mu"),
     "Laplace": DistSettings(params=("mu", "b"), parent="mu"),
+    "OrderedStereotype": DistSettings(params=("p", "alpha", "delta"), parent="p"),
     "Poisson": DistSettings(params=("mu",), parent="mu"),
     "StudentT": DistSettings(params=("mu", "sigma", "nu"), parent="mu"),
     "VonMises": DistSettings(params=("mu", "kappa"), parent="mu"),

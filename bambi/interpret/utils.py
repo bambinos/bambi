@@ -1,22 +1,17 @@
-# pylint: disable = too-many-nested-blocks
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple
 
-import numpy as np
 import xarray as xr
-from formulae.terms.call import Call
-from formulae.terms.call_resolver import LazyVariable
 from pandas import DataFrame, Series
 from pandas.core.groupby import DataFrameGroupBy, SeriesGroupBy
 
 from bambi.models import Model
-from bambi.utils import get_aliased_name
 
 
 class TargetInfo(NamedTuple):
     """Information regarding which type of prediction is required based on a `target`.
 
-    `interpret` allows users to plot target quantities such as posterior parameters,
-    and or the posterior predictive.
+    `interpret` allows users to plot target quantities such as posterior parameters
+    or posterior predictive samples.
 
     Parameters
     ----------
@@ -25,7 +20,7 @@ class TargetInfo(NamedTuple):
     var_name : str
         Variable name to extract from idata[group]
     group : str
-        `posterior` or `posterior_predictive`
+        `predictions`
     predict_kind : str
         `response_params` or `response` — passed to model.predict()
     """
@@ -109,33 +104,34 @@ def resolve_target(model: Model, target: str) -> TargetInfo:
     TargetInfo
         A named tuple with `response_name`, `var_name`, `group`, and `predict_kind`.
     """
-    response_name = get_aliased_name(model.response_term)
+    response_name = model.response_term.label
     match target:
         case "mean":
             return TargetInfo(
                 response_name,
-                model.family.likelihood.parent,
-                "posterior",
+                model.parameters[model.family.likelihood.parent].label,
+                "predictions",
                 "response_params",
             )
         case t if t == response_name:
-            return TargetInfo(response_name, response_name, "posterior_predictive", "response")
+            return TargetInfo(response_name, response_name, "predictions", "response")
         case _:
-            component = model.parameters[target]
-            if component.alias:
-                alias = get_aliased_name(component)
-                return TargetInfo(alias, alias, "posterior", "response_params")
-            else:
-                return TargetInfo(response_name, target, "posterior", "response_params")
+            parameter = model.parameters[target]
+            return TargetInfo(
+                parameter.label if parameter.alias else response_name,
+                parameter.label,
+                "predictions",
+                "response_params",
+            )
 
 
 def aggregate(
     data: DataFrame,
-    by: Optional[str | list[str]],
+    by: str | list[str] | None,
     agg_fn: Callable[
         [DataFrame | Series | DataFrameGroupBy | SeriesGroupBy], DataFrame
     ] = lambda df: df.mean(),
-    preserve: Optional[list[str]] = None,
+    preserve: list[str] | None = None,
 ) -> DataFrame:
     """Group data by variable(s) and apply an aggregation function.
 
@@ -173,71 +169,6 @@ def aggregate(
             by = [by] if isinstance(by, str) else list(by)
             all_groups = list(dict.fromkeys(preserve + by))
             return agg_fn(data.groupby(by=all_groups, observed=True)[selector_cols]).reset_index()
-
-
-def get_model_terms(model: Model) -> dict:
-    """Loop through the distributional components of a Bambi model and return terms.
-
-    Parameters
-    ----------
-    model : Model
-        The fitted Bambi model.
-
-    Returns
-    -------
-    dict
-        A dictionary containing all terms from the model's distributional components.
-    """
-    terms = {}
-    for component in model.conditional_parameters.values():
-        if component.design.common:
-            terms.update(component.design.common.terms)
-
-        if component.design.group:
-            terms.update(component.design.group.terms)
-
-    return terms
-
-
-def get_model_covariates(model: Model) -> np.ndarray:
-    """Return covariates specified in the model.
-
-    Parameters
-    ----------
-    model : Model
-        The fitted Bambi model.
-
-    Returns
-    -------
-    np.ndarray
-        An array of unique covariate names present in the model.
-    """
-    terms = get_model_terms(model)
-    covariates = []
-    for term in terms.values():
-        if hasattr(term, "components"):
-            for component in term.components:
-                # If the component is a function call, look for relevant argument names
-                if isinstance(component, Call):
-                    # Add variable names passed as unnamed arguments
-                    covariates.extend(
-                        arg.name for arg in component.call.args if isinstance(arg, LazyVariable)
-                    )
-                    # Add variable names passed as named arguments
-                    covariates.extend(
-                        kwarg_value.name
-                        for kwarg_value in component.call.kwargs.values()
-                        if isinstance(kwarg_value, LazyVariable)
-                    )
-                else:
-                    covariates.append(component.name)
-        elif hasattr(term, "factor"):
-            covariates.extend(list(term.var_names))
-
-    # Don't include non-covariate names (#797)
-    covariates = [name for name in covariates if name in model.data]
-
-    return np.unique(covariates)
 
 
 def identity(x: Any) -> Any:
