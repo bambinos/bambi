@@ -2693,13 +2693,20 @@ def test_alias_group_sampling_and_unknown_prediction(
 
 def test_alias_unknown_names_types_and_collisions():
     model = nonlinear_alias_model(groups=True)
-    with pytest.warns(UserWarning, match="missing, absent"):
-        model.set_alias({"a": {"missing": "unused"}, "absent": {"Intercept": "other"}})
+
+    with pytest.raises(ValueError, match="'absent' is not a parameter of the model"):
+        model.set_alias({"absent": {"Intercept": "other"}})
+
+    with pytest.warns(UserWarning, match="their aliases were not assigned: missing"):
+        model.set_alias({"a": {"missing": "unused"}})
+
     with pytest.raises(AssertionError, match="Alias must be a string"):
         model.set_alias({"mu": {"mu": 5}})
+
     with pytest.raises(ValueError, match="must be a dictionary"):
         model.set_alias("a")
     model.set_alias({"a": {"a": "mu"}})
+
     with pytest.raises(ValueError, match="already exists"):
         model.build()
 
