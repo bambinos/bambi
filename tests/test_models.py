@@ -2510,7 +2510,7 @@ def test_auxiliary_graph_matches_direct_pymc():
     assert set(model.parameters["mu"].nonlinear_coefficients) == {"a"}
     assert set(model.parameters["sigma"].terms) == {"Intercept", "z"}
     assert not model.marginal_parameters
-    assert "target = sigma" in str(model)
+    assert "    sigma (link: log)\n" in str(model)
 
 
 def test_auxiliary_priors_match_ordinary_model_and_update():
@@ -3038,7 +3038,7 @@ def test_parameter_dependencies_without_nonlinear_declarations(dependent_auxilia
     if aliased:
         model.set_alias({"mu": {"mu": mean_name}})
     model.build()
-    assert f"target = {mean_name}" in str(model)
+    assert f"    {mean_name} (link: identity)\n" in str(model)
     posterior = xr.Dataset({name: (("chain", "draw"), [[value]]) for name, value in values.items()})
     idata = xr.DataTree.from_dict({"posterior": posterior})
     for count in (3, 2, 1):

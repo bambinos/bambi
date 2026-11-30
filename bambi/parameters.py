@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import textwrap
 
 from bambi.defaults import get_default_prior
 from bambi.priors.prior import Prior
@@ -21,6 +22,17 @@ class Marginal(ABC):
 
     def update_priors(self, value):
         self.prior = value
+
+    def dist_repr(self, width=96) -> str:
+        label = f"{self.label} ~ "
+        if isinstance(self.prior, Prior):
+            return label + self.prior.dist_repr(width=width - len(label))
+
+        value = str(self.prior)
+        if isinstance(self.prior, float):
+            value = format(self.prior, ".3g")
+
+        return textwrap.fill(label + value, width=width, break_on_hyphens=False)
 
     @property
     @abstractmethod

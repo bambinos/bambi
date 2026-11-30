@@ -195,9 +195,9 @@ def test_prior_str():
     # Tests __str__ method
     prior1 = bmb.Prior("Normal", mu=0, sigma=1)
     prior2 = bmb.Prior("Normal", mu=0, sigma=bmb.Prior("HalfNormal", sigma=1))
-    assert str(prior1) == "Normal(mu: 0.0, sigma: 1.0)"
-    assert str(prior2) == "Normal(mu: 0.0, sigma: HalfNormal(sigma: 1.0))"
-    assert str(prior1) == repr(prior1)
+    assert str(prior1) == "Normal(mu: 0, sigma: 1)"
+    assert str(prior2) == "Normal(mu: 0, sigma: HalfNormal(sigma: 1))"
+    assert repr(prior1) == "Prior('Normal', mu=0.0, sigma=1.0)"
 
 
 def test_prior_eq():
@@ -227,12 +227,11 @@ def test_prior_noncentered_field():
     assert prior_default != prior_true
     assert prior_default != prior_false
 
-    # __str__ / __repr__ stay unchanged when noncentered is None,
-    # and append the field only when explicitly set
-    assert str(prior_default) == "Normal(mu: 0.0, sigma: 1.0)"
-    assert str(prior_true) == "Normal(mu: 0.0, sigma: 1.0, noncentered: True)"
-    assert str(prior_false) == "Normal(mu: 0.0, sigma: 1.0, noncentered: False)"
-    assert str(prior_true) == repr(prior_true)
+    # Include noncentered only when explicitly set.
+    assert str(prior_default) == "Normal(mu: 0, sigma: 1)"
+    assert str(prior_true) == "Normal(mu: 0, sigma: 1, noncentered: True)"
+    assert str(prior_false) == "Normal(mu: 0, sigma: 1, noncentered: False)"
+    assert repr(prior_true) == "Prior('Normal', noncentered=True, mu=0.0, sigma=1.0)"
 
 
 def test_family_link_unsupported():

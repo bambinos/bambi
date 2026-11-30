@@ -68,5 +68,12 @@ class CommonTerm(BaseTerm):
     def levels(self):
         return self.term.levels
 
-    def __str__(self):
-        return self.make_str()
+    def dist_repr(self, width=96) -> str:
+        label = f"{self.label} ~ "
+        return label + self._prior_repr(self.prior, width=width - len(label))
+
+    def __repr__(self):
+        return (
+            f"{type(self).__name__}(term={self.term!r}, "
+            f"prior={self.prior!r}, prefix={self.prefix!r})"
+        )

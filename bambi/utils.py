@@ -1,5 +1,3 @@
-from typing import Sequence
-
 import ast
 import textwrap
 
@@ -19,19 +17,7 @@ def listify(obj):
     return obj if isinstance(obj, (list, tuple, type(None))) else [obj]
 
 
-def indentify(string: str, n: int = 2) -> str:
-    """Add spaces to the beginning of each line in a multi-line string."""
-    space = n * " "
-    return space + space.join(string.splitlines(True))
-
-
-def multilinify(sequence: Sequence[str], sep: str = ",") -> str:
-    """Make a multi-line string out of a sequence of strings."""
-    sep += "\n"
-    return "\n" + sep.join(sequence)
-
-
-def wrapify(string: str, width: int = 100, indentation: int = 2) -> str:
+def wrapify(string: str, width: int = 96) -> str:
     """Wraps long strings into multiple lines
 
     This function is used to print the model summary.
@@ -41,7 +27,7 @@ def wrapify(string: str, width: int = 100, indentation: int = 2) -> str:
     for idx, line in enumerate(lines):
         if len(line) > width:
             leading_spaces = len(line) - len(line.lstrip(" "))
-            wrapper.subsequent_indent = " " * (leading_spaces + indentation)
+            wrapper.subsequent_indent = " " * (leading_spaces + 4)
             wrapped = wrapper.wrap(line)
             lines[idx] = "\n".join(wrapped) + "\n"
     return "".join(lines)

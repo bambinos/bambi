@@ -1,6 +1,5 @@
 from typing import NamedTuple
-
-from bambi.utils import multilinify, indentify
+import textwrap
 
 
 class DistSettings(NamedTuple):
@@ -103,7 +102,11 @@ class Likelihood:
             ("dist", self.dist),
         ]
         args = [f"{arg[0]}: {arg[1]}" for arg in args]
-        return f"{self.__class__.__name__}({indentify(multilinify(args))}\n)"
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"
 
     def __repr__(self):
-        return self.__str__()
+        args = [repr(self.name), f"params={self.params!r}", f"parent={self.parent!r}"]
+        if self.dist is not None:
+            args.append(f"dist={getattr(self.dist, '__name__', repr(self.dist))}")
+        return f"{type(self).__name__}({', '.join(args)})"
