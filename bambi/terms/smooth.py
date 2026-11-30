@@ -1,4 +1,5 @@
 import warnings
+import textwrap
 
 import formulae
 import numpy as np
@@ -198,5 +199,17 @@ class SmoothTerm(BaseTerm):
             name: value[name] for name in ("constant", "linear", "curvature") if name in value
         }
 
-    def __str__(self):
-        return self.make_str()
+    def dist_repr(self, width=96) -> str:
+        blocks = []
+        for name in ("constant", "linear", "curvature"):
+            if name in self.prior:
+                label = f"{name} ~ "
+                prior = self._prior_repr(self.prior[name], width=width - 4 - len(label))
+                blocks.append(textwrap.indent(label + prior, 4 * " "))
+        return "\n".join([textwrap.fill(self.name, width=width), *blocks])
+
+    def __repr__(self):
+        return (
+            f"{type(self).__name__}(term={self.term!r}, "
+            f"prior={self.prior!r}, prefix={self.prefix!r})"
+        )

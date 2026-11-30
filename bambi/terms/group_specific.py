@@ -1,3 +1,5 @@
+import textwrap
+
 import formulae.terms
 
 from bambi.terms.base import BaseTerm, VALID_PRIORS
@@ -127,6 +129,28 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
         assert all(isinstance(x, str) for x in values.values())
         self._hyperprior_alias.update(values)
 
+    def dist_repr(self, width=96) -> str:
+        label = f"{self.label} ~ "
+        return label + self._prior_repr(self.prior, width=width - len(label))
+
     def __str__(self):
-        args = [f"groups: {self.groups}"]
-        return self.make_str(args)
+        name = self.name
+        if self.alias:
+            name += f" (alias: {self.alias})"
+        args = [
+            f"name: {name}",
+            "prior: " + self._prior_repr(self.prior, width=96 - 4 - len("prior: ")),
+            f"shape: {self.shape}",
+            f"categorical: {self.categorical}",
+        ]
+        if self.categorical:
+            args.append(f"levels: {self.levels}")
+        args.append(f"groups: {self.groups}")
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"
+
+    def __repr__(self):
+        return (
+            f"{type(self).__name__}(term={self.term!r}, prior={self.prior!r}, "
+            f"prefix={self.prefix!r}, noncentered={self.noncentered!r})"
+        )

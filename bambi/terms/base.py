@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
+import textwrap
 
-from bambi.priors.prior import Prior
-from bambi.utils import indentify, multilinify
+from bambi.priors.prior import Prior, format_prior_arg
 
 VALID_PRIORS = (Prior, int, float, type(None))
 
@@ -68,10 +68,34 @@ class BaseTerm(ABC):
     def spans_intercept(self):
         return self.term.spans_intercept
 
-    def make_str(self, extras=None):
+    def _prior_repr(self, prior, width):
+        if isinstance(prior, Prior):
+            return prior.dist_repr(width=width)
+
+        if isinstance(prior, dict):
+            blocks = [f"{key!r}: {self._prior_repr(value, width)}" for key, value in prior.items()]
+            inline = "{" + ", ".join(blocks) + "}"
+
+            if "\n" not in inline and len(inline) <= width:
+                return inline
+
+            lines = ["{"]
+            for index, (name, value) in enumerate(prior.items()):
+                comma = "," if index < len(prior) - 1 else ""
+                label = f"{name!r}: "
+                block = self._prior_repr(value, width=width - 4 - len(comma) - len(label))
+                lines.append(textwrap.indent(label + block, 4 * " "))
+                lines[-1] += comma
+
+            return "\n".join([*lines, "}"])
+
+        value = format_prior_arg(prior, width, truncate=True)
+        return textwrap.fill(value, width=width, break_on_hyphens=False)
+
+    def __str__(self):
         args = [
             f"name: {self.name}",
-            f"prior: {self.prior}",
+            "prior: " + self._prior_repr(self.prior, width=96 - 4 - len("prior: ")),
             f"shape: {self.shape}",
             f"categorical: {self.categorical}",
         ]
@@ -82,12 +106,5 @@ class BaseTerm(ABC):
         if self.categorical:
             args += [f"levels: {self.levels}"]
 
-        if extras:
-            args += extras
-        return f"{self.__class__.__name__}({indentify(multilinify(args))}\n)"
-
-    def __str__(self):
-        return self.make_str()
-
-    def __repr__(self):
-        return self.__str__()
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"

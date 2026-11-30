@@ -1,3 +1,5 @@
+import textwrap
+
 from bambi.terms.common import CommonTerm
 
 
@@ -28,5 +30,8 @@ class OffsetTerm(CommonTerm):
     def levels(self):
         return []
 
-    def __str__(self):
-        return self.make_str()
+    def dist_repr(self, width=96) -> str:
+        return textwrap.fill(f"{self.name} ~ 1", width=width, break_on_hyphens=False)
+
+    def __repr__(self):
+        return f"{type(self).__name__}(term={self.term!r}, prefix={self.prefix!r})"

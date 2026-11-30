@@ -1,3 +1,5 @@
+import textwrap
+
 from collections.abc import Callable
 from sys import float_info
 from typing import Any, NamedTuple
@@ -5,8 +7,6 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from scipy import special
-
-from bambi.utils import multilinify, indentify
 
 
 def force_within_unit_interval(x):
@@ -168,7 +168,14 @@ class Link:
             f"link: {self.link}",
             f"inverse_link: {self.inverse_link}",
         ]
-        return f"{self.__class__.__name__}({indentify(multilinify(args))}\n)"
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"
 
     def __repr__(self):
-        return self.__str__()
+        args = [repr(self.name)]
+        if self.name not in LINKS:
+            for name in ("link", "inverse_link"):
+                function = getattr(self, name)
+                if function is not None:
+                    args.append(f"{name}={getattr(function, '__name__', repr(function))}")
+        return f"{type(self).__name__}({', '.join(args)})"

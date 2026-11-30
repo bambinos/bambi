@@ -1,5 +1,6 @@
 # pylint: disable=no-member
 from functools import partial
+import textwrap
 
 import numpy as np
 
@@ -170,6 +171,24 @@ class HSGPTerm(BaseTerm):
     @property
     def levels(self):
         return None
+
+    def dist_repr(self, width=96) -> str:
+        output_list = [
+            textwrap.fill(f"cov: {self.cov}", width=width - 4),
+            *[
+                f"{key} ~ " + self._prior_repr(value, width=width - 4 - len(f"{key} ~ "))
+                for key, value in self.prior.items()
+            ],
+        ]
+        output_list = [textwrap.indent(element, "    ") for element in output_list]
+        output_list.insert(0, textwrap.fill(self.name, width=width))
+        return "\n".join(output_list)
+
+    def __repr__(self):
+        return (
+            f"{type(self).__name__}(term={self.term!r}, "
+            f"prior={self.prior!r}, prefix={self.prefix!r})"
+        )
 
 
 def get_hsgp_attributes(term):
