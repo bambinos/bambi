@@ -195,17 +195,22 @@ def _build_common_and_intercept(
         data_list = []
         param_list = []
 
+        # To center data without `.eval` on pytensor data.
+        data_np_list = []
+
         for term_info in common_terms:
             data, param = build_common_term(term_info, param_spec, model)
             data_list.append(_ensure_2d(data))
+            data_np = np.asarray(term_info.term.data, dtype=pytensor.config.floatX)
+            data_np_list.append(data_np.reshape((len(data_np), -1)))
             param_list.append(ensure_ndim(param))
 
         params = pt.concatenate(param_list, axis=0)  # (p, ) or (p, K)
         data = pt.concatenate(data_list, axis=1)  # (n, p)
 
         if center:
-            # .eval() is required to not recompute the mean in out-of-sample predictions.
-            data_mean = data.mean(0).eval()
+            # Keep the training mean fixed for out-of-sample predictions.
+            data_mean = np.concatenate(data_np_list, axis=1).mean(0)
             data = data - data_mean
 
         # (n, ) or (n, K)
