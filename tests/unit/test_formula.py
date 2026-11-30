@@ -10,16 +10,20 @@ def test_regular_formula():
     assert f1.nlpars == tuple()
 
 
-@pytest.mark.parametrize("nlpars", [None, ("a",)])
-def test_additional_empty_response(nlpars):
+def test_additional_empty_response():
     with pytest.raises(ValueError, match="Additional formulas must contain a response name"):
-        bmb.Formula("y ~ x1", "x1", nlpars=nlpars)
+        bmb.Formula("y ~ x1", "x1")
+
+    with pytest.raises(ValueError, match="Additional formulas must contain a response name"):
+        bmb.Formula("y ~ x1", "x1", nlpars=("a",))
 
 
-@pytest.mark.parametrize("nlpars", [None, ("a",)])
-def test_additional_call_response(nlpars):
+def test_additional_call_response():
     with pytest.raises(ValueError, match="The response must be a name"):
-        bmb.Formula("y ~ x1", "log(sigma) ~ x1", nlpars=nlpars)
+        bmb.Formula("y ~ x1", "log(sigma) ~ x1")
+
+    with pytest.raises(ValueError, match="The response must be a name"):
+        bmb.Formula("y ~ x1", "log(sigma) ~ x1", nlpars=("a",))
 
 
 def test_access_additional_names():
@@ -62,16 +66,29 @@ def test_nonlinear_formula_repr():
     assert repr(formula) == "Formula('y ~ a + b * x', 'a ~ 1 + z', nlpars=('a', 'b'))"
 
 
-@pytest.mark.parametrize("nlpars", ["a", {"a"}, 1])
-def test_nlpars_rejects_non_sequences(nlpars):
+def test_nlpars_rejects_non_sequences():
     with pytest.raises(TypeError, match="list or tuple"):
-        bmb.Formula("y ~ a", nlpars=nlpars)
+        bmb.Formula("y ~ a", nlpars="a")
+
+    with pytest.raises(TypeError, match="list or tuple"):
+        bmb.Formula("y ~ a", nlpars={"a"})
+
+    with pytest.raises(TypeError, match="list or tuple"):
+        bmb.Formula("y ~ a", nlpars=1)
 
 
-@pytest.mark.parametrize("nlpars", [["a", 1], ["a-b"], [""], ["for"]])
-def test_nlpars_rejects_invalid_entries(nlpars):
+def test_nlpars_rejects_invalid_entries():
     with pytest.raises(ValueError, match="valid Python identifiers"):
-        bmb.Formula("y ~ a", nlpars=nlpars)
+        bmb.Formula("y ~ a", nlpars=["a", 1])
+
+    with pytest.raises(ValueError, match="valid Python identifiers"):
+        bmb.Formula("y ~ a", nlpars=["a-b"])
+
+    with pytest.raises(ValueError, match="valid Python identifiers"):
+        bmb.Formula("y ~ a", nlpars=[""])
+
+    with pytest.raises(ValueError, match="valid Python identifiers"):
+        bmb.Formula("y ~ a", nlpars=["for"])
 
 
 def test_nlpars_rejects_duplicate_names():
@@ -84,13 +101,9 @@ def test_nonlinear_keyword_is_not_supported():
         bmb.Formula("y ~ a", nonlinear=True)
 
 
-@pytest.mark.parametrize(
-    "additionals",
-    [
-        ("a ~ 1", "a ~ x"),
-        ("sigma ~ z", "sigma ~ 1"),
-    ],
-)
-def test_nonlinear_formula_rejects_duplicate_parameter_formulas(additionals):
+def test_nonlinear_formula_rejects_duplicate_parameter_formulas():
     with pytest.raises(ValueError, match="Duplicate parameter formula"):
-        bmb.Formula("y ~ a", *additionals, nlpars=("a",))
+        bmb.Formula("y ~ a", "a ~ 1", "a ~ x", nlpars=("a",))
+
+    with pytest.raises(ValueError, match="Duplicate parameter formula"):
+        bmb.Formula("y ~ a", "sigma ~ z", "sigma ~ 1", nlpars=("a",))
