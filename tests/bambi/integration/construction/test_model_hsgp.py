@@ -1,7 +1,9 @@
 from bambi.terms import HSGPTerm
 import numpy as np
+import pymc as pm
 import pytest
 import bambi as bmb
+from tests.helpers import assert_ip_dlogp
 
 
 @pytest.mark.parametrize("shape", [(), (1,), (1, 1)])
@@ -95,3 +97,28 @@ def test_custom_priors_2d_by_groups_anisotropic(data_2d_multiple_groups):
     assert 1 / ell_rv.owner.inputs[-1].eval() == 2
     assert weights_rv.owner.inputs[-2].eval() == 0  # mu
     assert weights_rv.owner.inputs[-1].eval() == 1  # sigma
+
+
+def test_hsgp_contributes_to_conditional_parameter(data_1d_single_group):
+    model = bmb.Model("y ~ 0 + hsgp(x, c=1.5, m=10)", data_1d_single_group)
+    model.build()
+    assert_ip_dlogp(model)
+    term = model.parameters["mu"].hsgp_terms["hsgp(x, c=1.5, m=10)"]
+    assert isinstance(term, HSGPTerm)
+
+    np.testing.assert_allclose(model.backend.model[f"{term.label}_data"].get_value(), term.data)
+
+    mu, contribution = pm.draw(
+        [model.backend.model["mu"], model.backend.model["hsgp(x, c=1.5, m=10)"]]
+    )
+
+    np.testing.assert_allclose(mu, contribution)
+
+
+def test_fixed_covariance_parameters_2d_by_groups(data_2d_multiple_groups):
+    term = "hsgp(x, y, by=group, c=1.5, m=10, share_cov=False)"
+    priors = {term: {"sigma": 1.5, "ell": 2.0}}
+    model = bmb.Model(f"outcome ~ 0 + {term}", data_2d_multiple_groups, priors=priors)
+
+    model.build()
+    assert_ip_dlogp(model)

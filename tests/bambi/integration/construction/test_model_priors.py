@@ -488,3 +488,11 @@ def test_custom_prior(data_random_n100):
     model.build()
     coefficient = next(rv for rv in model.backend.model.free_RVs if rv.name == "continuous2")
     assert coefficient.str_repr() == "continuous2 ~ Normal(0, 5)"
+
+
+def test_plot_priors(data_crossed):
+    model = bmb.Model("Y ~ 0 + threecats", data_crossed)
+    with pytest.raises(ValueError, match="Model is not built yet"):
+        model.plot_priors()
+    model.build()
+    model.plot_priors()

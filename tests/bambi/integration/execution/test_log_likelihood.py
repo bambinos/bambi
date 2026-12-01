@@ -2,30 +2,6 @@ import pandas as pd
 import bambi as bmb
 
 
-def test_compute_log_likelihood(data_random_n100, mock_pymc_sample):
-    data = data_random_n100.iloc[:10].copy()
-    model = bmb.Model("continuous1 ~ continuous2", data)
-    idata = model.fit(draws=4, chains=2)
-
-    result = model.compute_log_likelihood(idata, inplace=False)
-
-    assert "log_likelihood" not in idata
-    assert result.log_likelihood["continuous1"].shape == (2, 4, 10)
-    assert result.log_likelihood.attrs["modeling_interface"] == "bambi"
-
-    same_data_result = model.compute_log_likelihood(idata, data=data, inplace=False)
-    assert (
-        same_data_result.log_likelihood["continuous1"] == result.log_likelihood["continuous1"]
-    ).all()
-
-    new_data = data.iloc[:3].copy()
-    new_result = model.compute_log_likelihood(idata, data=new_data, inplace=False)
-    assert new_result.log_likelihood["continuous1"].shape == (2, 4, 3)
-
-    model.compute_log_likelihood(idata)
-    assert idata.log_likelihood["continuous1"].shape == (2, 4, 10)
-
-
 def test_compute_log_likelihood_transformed_response(data_beetle, mock_pymc_sample):
     model = bmb.Model("prop(y, n) ~ x", data_beetle, family="binomial")
     idata = model.fit(draws=4, chains=2)

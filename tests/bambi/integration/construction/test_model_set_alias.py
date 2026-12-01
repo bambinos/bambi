@@ -142,6 +142,32 @@ def test_transformed_response_full_name_alias_reaches_backend():
     assert not {"y", "censored(y, status)"} & backend.named_vars.keys()
 
 
+def test_categorical_interaction_aliases():
+    data = pd.DataFrame(
+        {
+            "vote": ["clinton", "dole"] * 3,
+            "age": [20, 30, 40, 50, 60, 70],
+            "party_id": ["democrat", "independent", "republican"] * 2,
+        }
+    )
+    model = bmb.Model("vote[clinton] ~ age + age:party_id", data, family="bernoulli")
+    model.set_alias({"age": "β", "Intercept": "α", "age:party_id": "γ", "vote": "y", "p": "mean"})
+    model.build()
+    backend = model.backend.model
+
+    assert {variable.name for variable in backend.unobserved_RVs} == {
+        "α",
+        "α_centered",
+        "β",
+        "γ",
+        "mean",
+    }
+    assert [variable.name for variable in backend.observed_RVs] == ["y"]
+    assert backend.named_vars_to_dims["mean"] == ("__obs__",)
+    (interaction_dim,) = backend.named_vars_to_dims["γ"]
+    assert backend.coords[interaction_dim] == ("independent", "republican")
+
+
 def test_alias_collision_is_rejected_by_backend():
     model = nonlinear_alias_model(groups=True, auxiliary=False)
     model.set_alias({"a": {"a": "mu"}})

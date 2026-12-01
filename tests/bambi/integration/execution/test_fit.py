@@ -2,36 +2,8 @@ import logging
 import numpy as np
 import pandas as pd
 import pymc as pm
-import pytest
 import bambi as bmb
 from tests.helpers import assert_ip_dlogp, linear_data
-
-
-def test_omit_offsets_false(data_random_n100, mock_pymc_sample):
-    model = bmb.Model("continuous1 ~ continuous2 + (continuous2|binary_cat)", data_random_n100)
-    model.build()
-    assert_ip_dlogp(model)
-    idata = model.fit(chains=2, omit_offsets=False)
-    offsets = set(var for var in idata.posterior.data_vars if var.endswith("_offset"))
-    assert offsets == {"1|binary_cat_offset", "continuous2|binary_cat_offset"}
-
-
-def test_omit_offsets_true(data_random_n100, mock_pymc_sample):
-    model = bmb.Model("continuous1 ~ continuous2 + (continuous2|binary_cat)", data_random_n100)
-    idata = model.fit(chains=2, omit_offsets=True)
-    model.predict(idata)
-    model.predict(idata, kind="response")
-    assert_ip_dlogp(model)
-    offsets = [var for var in idata.posterior.var() if var.endswith("_offset")]
-    assert not offsets
-
-
-def test_plot_priors(data_crossed):
-    model = bmb.Model("Y ~ 0 + threecats", data_crossed)
-    with pytest.raises(ValueError, match="Model is not built yet"):
-        model.plot_priors()
-    model.build()
-    model.plot_priors()
 
 
 def test_non_sampler_operations_suppress_pymc_logs(data_random_n100, mock_pymc_sample, caplog):

@@ -1,3 +1,5 @@
+"""Spline coefficient draws and fixed-draw predictions without model fitting."""
+
 import pytest
 import numpy as np
 import bambi as bmb

@@ -141,7 +141,8 @@ def coords_from_group_specific(term):
 
 def coords_from_hsgp(term):
     # This handles univariate and multivariate cases
-    coords = {f"{term.label}_weights_dim": range(np.prod(term.m))}
+    n_weights = np.prod(term.m) - int(term.drop_first)
+    coords = {f"{term.label}_weights_dim": range(n_weights)}
 
     if term.by_levels is not None:
         coords[f"{term.label}_by"] = term.by_levels
