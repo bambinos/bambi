@@ -42,10 +42,10 @@ jobs:
         pixi-env: ["py312", "py313", "py314"]
         pytensor-linker: ["cvm", "numba"]
         suite:
-          - { name: unit, path: tests/unit }
-          - { name: construction, path: tests/integration/construction }
-          - { name: execution, path: "tests/integration/execution/test_*.py" }
-          - { name: interpret, path: tests/integration/execution/interpret }
+          - { name: unit, path: tests/bambi/unit }
+          - { name: construction, path: tests/bambi/integration/construction }
+          - { name: execution, path: tests/bambi/integration/execution }
+          - { name: interpret, path: tests/interpret }
     name: Tests ${{ matrix.suite.name }} | ${{ matrix.pixi-env }} | ${{ matrix.pytensor-linker }}
     steps:
       - uses: actions/checkout@v5
