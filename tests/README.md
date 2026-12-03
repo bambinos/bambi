@@ -29,6 +29,10 @@ describes the motivation for the reorganization.
    shape, or error that would change if the behavior broke. Put shared fixtures
    in the nearest common `conftest.py`. Read shared datasets from `tests/data/`
    using `tests.helpers.DATA_DIR`.
+4. **Structure the test.** Start with a short docstring that describes the
+   expected behavior. Follow Arrange–Act–Assert and use blank lines to separate
+   setup, the operation under test, and assertions. For regression tests, add
+   a brief comment where the setup depends on an input that triggered the bug.
 
 For execution tests, use fixed draws when they let you calculate the expected
 result. If you need to exercise the `fit()` path without depending on inference,

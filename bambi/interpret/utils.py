@@ -152,10 +152,13 @@ def aggregate(
     DataFrame
         The aggregated DataFrame with summary statistics.
     """
-    keywords = ["estimate", "lower", "upper"]
-    # Lower and upper columns can have different names
-    # For example, lower_0.03% or lower_0.05%
-    selector_cols = [col for col in data.columns if any(keyword in col for keyword in keywords)]
+    # Match the statistic columns exactly: "estimate" plus interval bounds such as
+    # lower_3.0% or upper_97.0%. A substring test would also pick covariates like "flower".
+    selector_cols = [
+        col
+        for col in data.columns
+        if col == "estimate" or (col.startswith(("lower_", "upper_")) and col.endswith("%"))
+    ]
     preserve = preserve or []
 
     match by:
