@@ -1,0 +1,929 @@
+import pytest
+import bambi as bmb
+
+import numpy as np
+import pandas as pd
+import pymc as pm
+
+from scipy import stats
+from scipy.special import gamma
+from tests.helpers import (
+    assert_ip_dlogp,
+    ordered_beta_reference_logp,
+    zero_one_inflated_beta_reference_logp,
+)
+
+
+def predict_oos(model, idata, data=None):
+    if data is None:
+        data = model.data.head()
+    return model.predict(idata, kind="response", data=data, inplace=False)
+
+
+@pytest.fixture
+def survival_data():
+    return pd.DataFrame(
+        {
+            "time": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
+            "x": [-1.0, 0.0, 1.0, -1.0, 0.0, 1.0],
+            "status": ["none", "right", "left", "none", "right", "none"],
+        }
+    )
+
+
+class BoundedBetaParent:
+    def assert_predictions(self, model, idata):
+        model.predict(idata, kind="response_params")
+        model.predict(idata, kind="response")
+        assert (0 < idata.posterior["mu"]).all() & (idata.posterior["mu"] < 1).all()
+        y = idata.posterior_predictive["y"]
+        assert ((0 <= y) & (y <= 1)).all()
+
+        new_data = model.data.iloc[:20, :]
+        model.predict(idata, kind="response_params", data=new_data)
+        assert idata.predictions["mu"].shape[-1] == 20
+        assert (0 < idata.predictions["mu"]).all() & (idata.predictions["mu"] < 1).all()
+        model.predict(idata, kind="response", data=new_data)
+        assert idata.predictions["y"].shape[-1] == 20
+        assert ((0 <= idata.predictions["y"]) & (idata.predictions["y"] <= 1)).all()
+
+    def get_parameter(self, model, idata, name):
+        """Get a parameter with a trailing observation axis, wherever bambi keeps it."""
+        if name in model.conditional_parameters:
+            return idata.posterior[name].to_numpy()
+        return idata.posterior[name].to_numpy()[..., np.newaxis]
+
+
+@pytest.fixture
+def cure_weibull_data():
+    rng = np.random.default_rng(1234)
+    x = rng.normal(size=100)
+    cure = 1 / (1 + np.exp(-(-0.5 + 0.3 * x)))
+    event_time = np.exp(0.3 * x) * rng.weibull(1.5, size=100)
+    event_time[rng.uniform(size=100) < cure] = np.inf
+    follow_up = rng.uniform(2, 8, size=100)
+    time = np.minimum(event_time, follow_up)
+    status = np.where(event_time > follow_up, "right", "none")
+    status[time < 0.3] = "left"
+    time = np.maximum(time, 0.3)
+    data = pd.DataFrame({"time": time, "status": status, "x": x})
+    # Keep the boundary cases used by conditional predictions and the survival plateau.
+    data.loc[:3, ["time", "status", "x"]] = [
+        [0.2, "none", -1.0],
+        [1.0, "right", 0.0],
+        [2.0, "left", 1.0],
+        [1000.0, "right", 2.0],
+    ]
+    return data
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestBernoulli:
+    def assert_response_range(self, model, idata, group):
+        y_name = model.response_term.label
+        response = idata[group][y_name].to_numpy()
+        assert set(np.unique(response)) == {0, 1}
+
+    def assert_mean_range(self, idata, group):
+        y_mean_name = "p"
+        y_mean = idata[group][y_mean_name].to_numpy()
+        assert ((0 < y_mean) & (y_mean < 1)).all()
+
+    def test_bernoulli_empty_index(self, data_n100):
+        model = bmb.Model("b1 ~ 1 + y1", data_n100, family="bernoulli")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+        model.predict(idata, kind="response")
+        self.assert_mean_range(idata, "posterior")
+        self.assert_response_range(model, idata, "posterior_predictive")
+
+        # out of sample prediction
+        idata = predict_oos(model, idata)
+        self.assert_mean_range(idata, "predictions")
+        self.assert_response_range(model, idata, "predictions")
+
+    def test_categorical_group_specific(self, data_n100):
+        # see https://github.com/bambinos/bambi/issues/447
+
+        formula = "b1 ~ 0 + cat2 + y2 + (0 + cat2|cat5) + (0 + y2| cat4 + cat5)"
+        model = bmb.Model(formula, data_n100, family="bernoulli")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+        idata = predict_oos(model, idata)
+
+        self.assert_mean_range(idata, "predictions")
+        self.assert_response_range(model, idata, "predictions")
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestBinomial:
+    def assert_mean_range(self, idata, group):
+        y_mean_name = "p"
+        y_mean = idata[group][y_mean_name].to_numpy()
+        assert ((0 < y_mean) & (y_mean < 1)).all()
+
+    def test_binomial_regression_constant(self, data_beetle):
+        # Uses a constant instead of variable in data frame
+        model = bmb.Model("p(y, 62) ~ x", data_beetle, family="binomial")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+        model.predict(idata, kind="response")
+        self.assert_mean_range(idata, "posterior")
+        assert (idata.posterior_predictive["y"].to_numpy() <= 62).all()
+        assert (0 <= idata.posterior_predictive["y"].to_numpy()).all()
+
+        # Out of sample prediction
+        idata = predict_oos(model, idata)
+        self.assert_mean_range(idata, "predictions")
+        assert (idata.predictions["y"].to_numpy() <= 62).all()
+
+        # Test log-likelihood computation
+        model.compute_log_likelihood(idata)
+        idata_2 = model.compute_log_likelihood(idata, data=data_beetle, inplace=False)
+        assert (idata_2.log_likelihood["y"] == idata.log_likelihood["y"]).all().item()
+
+    def test_response_params_default_to_one_trial(self, data_beetle):
+        model = bmb.Model("p(y, n) ~ x", data_beetle, family="binomial")
+        idata = model.fit(tune=200, draws=200, chains=2)
+        new_data = data_beetle[["x"]].head(3)
+
+        with pytest.warns(UserWarning, match="Using n=1"):
+            result = model.predict(idata, data=new_data, kind="response_params", inplace=False)
+
+        assert result.predictions["p"].shape[-1] == len(new_data)
+
+        with pytest.raises(ValueError, match=r"Required variables: \['n'\]"):
+            model.predict(idata, data=new_data, kind="response", inplace=False)
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestOrderedBeta(BoundedBetaParent):
+    @pytest.mark.parametrize(
+        "formula",
+        [bmb.Formula("y ~ x"), bmb.Formula("y ~ x", "kappa ~ x")],
+        ids=["mu", "mu_kappa"],
+    )
+    def test_ordered_beta_regression(self, zero_one_data, formula):
+        model = bmb.Model(formula, zero_one_data, family="ordered_beta")
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        self.assert_predictions(model, idata)
+
+    def test_ordered_beta_log_likelihood(self, zero_one_data):
+        formula = bmb.Formula("y ~ x", "kappa ~ x")
+        model = bmb.Model(formula, zero_one_data, family="ordered_beta")
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        model.predict(idata, kind="response_params")
+        mu, kappa, cut0, logdelta = [
+            self.get_parameter(model, idata, name) for name in ("mu", "kappa", "cut0", "logdelta")
+        ]
+        y = zero_one_data["y"].to_numpy()
+        expected = ordered_beta_reference_logp(y, mu, kappa, cut0, cut0 + np.exp(logdelta))
+        likelihood = model.compute_log_likelihood(idata, inplace=False)
+        np.testing.assert_allclose(likelihood.log_likelihood["y"], expected, atol=1e-8)
+
+    def test_ordered_beta_weighted(self, zero_one_data):
+        formula = "weighted(y, w) ~ x"
+        model = bmb.Model(formula, zero_one_data, family="ordered_beta")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        model.predict(idata, kind="response")
+        model.predict(idata, kind="response", data=zero_one_data)
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestZeroOneInflatedBeta(BoundedBetaParent):
+    @pytest.mark.parametrize(
+        "formula",
+        [
+            bmb.Formula("y ~ x"),
+            bmb.Formula("y ~ x", "kappa ~ x"),
+            bmb.Formula("y ~ x", "coi ~ x"),
+            bmb.Formula("y ~ x", "zoi ~ x", "coi ~ x"),
+        ],
+        ids=["mu", "mu_kappa", "mu_coi", "mu_zoi_coi"],
+    )
+    def test_zero_one_inflated_beta_regression(self, zero_one_data, formula):
+        model = bmb.Model(formula, zero_one_data, family="zero_one_inflated_beta")
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        self.assert_predictions(model, idata)
+
+    def test_zero_one_inflated_beta_log_likelihood(self, zero_one_data):
+        formula = bmb.Formula("y ~ x", "zoi ~ x", "coi ~ x")
+        model = bmb.Model(formula, zero_one_data, family="zero_one_inflated_beta")
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        model.predict(idata, kind="response_params")
+        mu, kappa, zoi, coi = [
+            self.get_parameter(model, idata, name) for name in ("mu", "kappa", "zoi", "coi")
+        ]
+        y = zero_one_data["y"].to_numpy()
+        expected = zero_one_inflated_beta_reference_logp(y, mu, kappa, zoi, coi)
+        likelihood = model.compute_log_likelihood(idata, inplace=False)
+        np.testing.assert_allclose(likelihood.log_likelihood["y"], expected, atol=1e-8)
+
+    def test_zero_one_inflated_beta_weighted(self, zero_one_data):
+        formula = "weighted(y, w) ~ x"
+        model = bmb.Model(formula, zero_one_data, family="zero_one_inflated_beta")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        model.predict(idata, kind="response")
+        model.predict(idata, kind="response", data=zero_one_data)
+
+
+@pytest.mark.real_sampling
+class TestAsymmetricLaplace:
+    # This test doesn't follow the previous pattern but it works...
+    def test_quantile_regression(self):
+        rng = np.random.default_rng(1234)
+        x = rng.uniform(2, 10, 100)
+        y = 2 * x + rng.normal(0, 0.6 * x**0.75)
+        data = pd.DataFrame({"x": x, "y": y})
+        bmb_model0 = bmb.Model("y ~ x", data, family="asymmetriclaplace", priors={"kappa": 9})
+        idata0 = bmb_model0.fit(chains=2, cores=1)
+        bmb_model0.predict(idata0)
+
+        bmb_model1 = bmb.Model("y ~ x", data, family="asymmetriclaplace", priors={"kappa": 0.1})
+        idata1 = bmb_model1.fit(chains=2, cores=1)
+        bmb_model1.predict(idata1)
+
+        assert np.all(
+            idata0.posterior["mu"].mean(("chain", "draw"))
+            > idata1.posterior["mu"].mean(("chain", "draw"))
+        )
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestCategorical:
+    # assert pps.shape[-1] == inhaler.shape[0]
+    def assert_mean_sum(self, model, idata):
+        y_mean_name = "p"
+        y_mean_predictions = idata.predictions[y_mean_name]
+        assert np.allclose(y_mean_predictions.sum(y_mean_predictions.dims[-1]).to_numpy(), 1)
+
+    def assert_mean_range(self, model, idata):
+        y_mean_name = "p"
+        y_mean_predictions = idata.predictions[y_mean_name].to_numpy()
+        assert ((0 < y_mean_predictions) & (y_mean_predictions < 1)).all()
+
+    def assert_predictions_range(self, model, idata, n):
+        y_name = model.response_term.label
+        response = idata.predictions[y_name].to_numpy()
+        assert set(np.unique(response)).issubset(set(range(n)))
+
+    def test_basic(self, data_inhaler):
+        model = bmb.Model("rating ~ period + carry + treat", data_inhaler, family="categorical")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+
+        for name in ["Intercept", "period", "carry", "treat"]:
+            assert list(idata.posterior[name].coords) == [
+                "chain",
+                "draw",
+                "rating_dim_reduced",
+            ]
+
+        assert list(idata.posterior.coords["rating_dim_reduced"].values) == ["2", "3", "4"]
+
+        idata = predict_oos(model, idata)
+        assert list(idata.predictions["p"].coords) == [
+            "chain",
+            "draw",
+            "__obs__",
+            "rating_dim",
+        ]
+        assert list(idata.predictions.coords["rating_dim"].values) == ["1", "2", "3", "4"]
+        self.assert_mean_range(model, idata)
+        self.assert_mean_sum(model, idata)
+        self.assert_predictions_range(model, idata, len(np.unique(data_inhaler["rating"])))
+
+    def test_varying_intercept(self, data_inhaler):
+        formula = "rating ~ period + carry + treat + (1|subject)"
+        model = bmb.Model(formula, data_inhaler, family="categorical")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+
+        for name in ["Intercept", "period", "carry", "treat"]:
+            assert set(idata.posterior[name].coords) == {
+                "chain",
+                "draw",
+                "rating_dim_reduced",
+            }
+
+        assert set(idata.posterior["1|subject"].coords) == {
+            "chain",
+            "draw",
+            "rating_dim_reduced",
+            "subject_dim",
+        }
+
+        assert (
+            idata.posterior["subject_dim"].values == np.unique(data_inhaler["subject"]).astype(str)
+        ).all()
+
+        assert list(idata.posterior.coords["rating_dim_reduced"].values) == ["2", "3", "4"]
+
+        idata = predict_oos(model, idata)
+        assert set(idata.predictions["p"].coords) == {
+            "chain",
+            "draw",
+            "__obs__",
+            "rating_dim",
+        }
+        assert list(idata.predictions.coords["rating_dim"].values) == ["1", "2", "3", "4"]
+        self.assert_mean_range(model, idata)
+        self.assert_mean_sum(model, idata)
+        self.assert_predictions_range(model, idata, len(np.unique(data_inhaler["rating"])))
+
+    def test_categorical_predictors(self, cat_response_cat_preds_data):
+        formula = "response ~ group + city"
+        model = bmb.Model(formula, cat_response_cat_preds_data, family="categorical")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+
+        assert set(idata.posterior["group"].coords) == {
+            "chain",
+            "draw",
+            "response_dim_reduced",
+            "group_dim_reduced",
+        }
+        assert set(idata.posterior["city"].coords) == {
+            "chain",
+            "draw",
+            "response_dim_reduced",
+            "city_dim_reduced",
+        }
+        assert list(idata.posterior["group_dim_reduced"].values) == ["group 2", "group 3"]
+        assert list(idata.posterior["city_dim_reduced"].values) == ["Rosario", "San Luis"]
+        assert list(idata.posterior["response_dim_reduced"].values) == ["B", "C", "D"]
+
+        idata = predict_oos(model, idata)
+        assert list(idata.predictions["response_dim"].values) == ["A", "B", "C", "D"]
+        self.assert_mean_range(model, idata)
+        self.assert_mean_sum(model, idata)
+        self.assert_predictions_range(model, idata, 4)
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestOrdinal:
+    @pytest.mark.parametrize(
+        "family, link",
+        [
+            ("cumulative", "logit"),
+            ("cumulative", "probit"),
+            ("cumulative", "cloglog"),
+            ("sratio", "logit"),
+            ("sratio", "probit"),
+            ("sratio", "cloglog"),
+            ("cratio", "logit"),
+            ("cratio", "probit"),
+            ("cratio", "cloglog"),
+            ("acat", "logit"),
+            ("acat", "probit"),
+            ("acat", "cloglog"),
+            ("osm", "logit"),
+        ],
+    )
+    def test_ordinal_families(self, data_inhaler, family, link):
+        # To have both numeric and categoric predictors
+        data_inhaler["carry"] = pd.Categorical(data_inhaler["carry"])
+        model = bmb.Model("rating ~ period + carry + treat", data_inhaler, family=family, link=link)
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        idata = predict_oos(model, idata)
+
+        assert np.allclose(idata.predictions["p"].sum("rating_dim").to_numpy(), 1)
+        assert set(np.unique(idata.predictions["rating"])).issubset({0, 1, 2, 3})
+
+    def test_cumulative_family_priors(self, data_inhaler):
+        priors = {
+            "threshold": bmb.Prior(
+                "Normal",
+                mu=[-0.5, 0, 0.5],
+                sigma=1.5,
+                transform=pm.distributions.transforms.ordered,
+            )
+        }
+        model = bmb.Model(
+            "rating ~ 0 + period + carry + treat", data_inhaler, family="cumulative", priors=priors
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        predict_oos(model, idata)
+
+    def test_ordered_stereotype_prior(self, data_inhaler):
+        prior = bmb.Prior("Dirichlet", dist=pm.Dirichlet, a=[2, 2, 2])
+        model = bmb.Model("rating ~ period", data_inhaler, family="osm", priors={"delta": prior})
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=1234)
+        predict_oos(model, idata)
+
+
+@pytest.mark.parametrize("is_censored", [False, True])
+@pytest.mark.parametrize("model_shape", [False, True])
+def test_weibull_ph_predict_and_log_likelihood(
+    survival_data, mock_pymc_sample, is_censored, model_shape
+):
+    response = "censored(time, status)" if is_censored else "time"
+    formula = f"{response} ~ x"
+    if model_shape:
+        formula = bmb.Formula(formula, "alpha ~ x")
+    model = bmb.Model(formula, survival_data, family="weibull_ph")
+    idata = model.fit(draws=4, chains=2, random_seed=1234)
+    assert np.isfinite(
+        model.backend.model.compile_dlogp()(model.backend.model.initial_point())
+    ).all()
+    new_data = survival_data.head(3)
+    result = model.predict(idata, data=new_data, kind="response", inplace=False, random_seed=1234)
+    assert result.predictions["lam"].shape == (2, 4, 3)
+    assert result.predictions["time"].shape == (2, 4, 3)
+    assert (result.predictions["time"] > 0).all()
+    lam = result.predictions["lam"].to_numpy()
+    alpha = (
+        result.predictions["alpha"].to_numpy()
+        if model_shape
+        else idata.posterior["alpha"].to_numpy()[..., None]
+    )
+    time = new_data["time"].to_numpy()
+    log_survival = -lam * time**alpha
+    expected = np.log(alpha) + np.log(lam) + (alpha - 1) * np.log(time) + log_survival
+    if is_censored:
+        expected[..., 1] = log_survival[..., 1]
+        expected[..., 2] = np.log(-np.expm1(log_survival[..., 2]))
+    likelihood = model.compute_log_likelihood(idata, data=new_data, inplace=False)
+    np.testing.assert_allclose(likelihood.log_likelihood["time"], expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("model_cure", [False, True])
+@pytest.mark.parametrize("model_shape", [False, True])
+def test_cure_weibull_predict_and_log_likelihood(
+    cure_weibull_data, mock_pymc_sample, model_cure, model_shape
+):
+    additionals = []
+    if model_cure:
+        additionals.append("cure ~ x")
+
+    if model_shape:
+        additionals.append("alpha ~ x")
+
+    priors = {}
+    if model_shape:
+        priors["alpha"] = {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=0.2),
+            "x": bmb.Prior("Normal", mu=0, sigma=0.2),
+        }
+    model = bmb.Model(
+        bmb.Formula("censored(time, status) ~ x", *additionals),
+        cure_weibull_data,
+        family="cure_weibull",
+        priors=priors,
+    )
+    assert model.family.link["cure"].name == "logit"
+    idata = model.fit(draws=11, chains=2, random_seed=1234)
+    assert np.isfinite(
+        model.backend.model.compile_dlogp()(model.backend.model.initial_point())
+    ).all()
+    prediction = model.predict(
+        idata, data=cure_weibull_data, kind="response", inplace=False, random_seed=1234
+    )
+    mu = prediction.predictions["mu"].to_numpy()
+    cure = (
+        prediction.predictions["cure"].to_numpy()
+        if model_cure
+        else idata.posterior["cure"].to_numpy()[..., None]
+    )
+    alpha = (
+        prediction.predictions["alpha"].to_numpy()
+        if model_shape
+        else idata.posterior["alpha"].to_numpy()[..., None]
+    )
+    beta = mu / gamma(1 + 1 / alpha)
+    time = cure_weibull_data["time"].to_numpy()
+    log_susceptible_survival = -((time / beta) ** alpha)
+    expected = (
+        np.log1p(-cure)
+        + np.log(alpha)
+        - np.log(beta)
+        + (alpha - 1) * np.log(time / beta)
+        + log_susceptible_survival
+    )
+    log_survival = np.logaddexp(np.log(cure), np.log1p(-cure) + log_susceptible_survival)
+    right = cure_weibull_data["status"].to_numpy() == "right"
+    left = cure_weibull_data["status"].to_numpy() == "left"
+    expected[..., right] = log_survival[..., right]
+    expected[..., left] = (np.log1p(-cure) + np.log(-np.expm1(log_susceptible_survival)))[..., left]
+    likelihood = model.compute_log_likelihood(idata, inplace=False)
+    np.testing.assert_allclose(likelihood.log_likelihood["time"], expected, atol=1e-12)
+    new_data = cure_weibull_data.head(2).drop(columns=["time", "status"])
+    result = model.predict(idata, data=new_data, kind="response", inplace=False, random_seed=1234)
+    assert result.predictions["time"].shape == (2, 11, 2)
+    assert (result.predictions["time"] > 0).all()
+    if model_cure:
+        assert result.predictions["cure"].shape == (2, 11, 2)
+        assert ((result.predictions["cure"] > 0) & (result.predictions["cure"] < 1)).all()
+
+
+def test_cure_weibull_conditional_prediction(cure_weibull_data, mock_pymc_sample):
+    model = bmb.Model(
+        "censored(time, status) ~ 1",
+        cure_weibull_data,
+        family="cure_weibull",
+        priors={
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=0.1),
+            "alpha": bmb.Prior("Gamma", alpha=100, beta=100),
+        },
+    )
+    idata = model.fit(draws=10, chains=2, random_seed=1234)
+    result = model.predict(
+        idata,
+        data=cure_weibull_data.head(3),
+        kind="response_conditional",
+        inplace=False,
+        random_seed=1234,
+    )
+    time = result.predictions["time"].to_numpy()
+    assert (time[..., 1] >= 1.0).all()
+    assert (time[..., 2] <= 2.0).all()
+    assert np.isfinite(time[..., 2]).all()
+
+
+@pytest.mark.parametrize(
+    "family, parent, shape, model_cure, model_shape",
+    [
+        ("cure_exponential", "mu", None, False, False),
+        ("cure_exponential", "mu", None, True, False),
+        ("cure_gamma", "mu", "alpha", False, False),
+        ("cure_gamma", "mu", "alpha", True, True),
+        ("cure_gamma", "mu", "alpha", True, False),
+        ("cure_lognormal", "mu", "sigma", False, False),
+        ("cure_lognormal", "mu", "sigma", True, True),
+        ("cure_lognormal", "mu", "sigma", False, True),
+        ("cure_loglogistic", "mu", "alpha", False, False),
+        ("cure_loglogistic", "mu", "alpha", True, True),
+        ("cure_weibull_ph", "lam", "alpha", False, False),
+        ("cure_weibull_ph", "lam", "alpha", True, True),
+    ],
+)
+def test_cure_models_predict_and_log_likelihood(
+    survival_data, mock_pymc_sample, family, parent, shape, model_cure, model_shape
+):
+    additionals = ["cure ~ x"] if model_cure else []
+    priors = {
+        "Intercept": bmb.Prior("Normal", mu=0, sigma=0.1),
+        "x": bmb.Prior("Normal", mu=0, sigma=0.1),
+    }
+    if shape:
+        if model_shape:
+            additionals.append(f"{shape} ~ x")
+            priors[shape] = {
+                "Intercept": bmb.Prior("Normal", mu=0, sigma=0.1),
+                "x": bmb.Prior("Normal", mu=0, sigma=0.1),
+            }
+        else:
+            priors[shape] = bmb.Prior("Gamma", alpha=100, beta=100)
+    model = bmb.Model(
+        bmb.Formula("censored(time, status) ~ x", *additionals),
+        survival_data,
+        family=family,
+        priors=priors,
+    )
+    idata = model.fit(draws=15, chains=2, random_seed=1234)
+    prediction = model.predict(
+        idata, data=survival_data, kind="response", inplace=False, random_seed=1234
+    )
+    mu = prediction.predictions[parent].to_numpy()
+    cure = (
+        prediction.predictions["cure"].to_numpy()
+        if model_cure
+        else idata.posterior["cure"].to_numpy()[..., None]
+    )
+    if shape:
+        aux = (
+            prediction.predictions[shape].to_numpy()
+            if model_shape
+            else idata.posterior[shape].to_numpy()[..., None]
+        )
+    if family == "cure_exponential":
+        reference = stats.expon(scale=mu)
+    elif family == "cure_gamma":
+        reference = stats.gamma(a=aux, scale=mu / aux)
+    elif family == "cure_lognormal":
+        reference = stats.lognorm(s=aux, scale=np.exp(mu))
+    elif family == "cure_loglogistic":
+        reference = stats.fisk(c=1 / aux, scale=np.exp(mu))
+    else:
+        reference = stats.weibull_min(c=aux, scale=mu ** (-1 / aux))
+    time = survival_data["time"].to_numpy()
+    expected = np.log1p(-cure) + reference.logpdf(time)
+    right = survival_data["status"].to_numpy() == "right"
+    left = survival_data["status"].to_numpy() == "left"
+    expected[..., right] = np.logaddexp(np.log(cure), np.log1p(-cure) + reference.logsf(time))[
+        ..., right
+    ]
+    expected[..., left] = (np.log1p(-cure) + reference.logcdf(time))[..., left]
+    likelihood = model.compute_log_likelihood(idata, inplace=False)
+    np.testing.assert_allclose(likelihood.log_likelihood["time"], expected, atol=1e-10)
+
+    new_data = survival_data.head(3)
+    prediction = model.predict(
+        idata,
+        data=new_data.drop(columns=["time", "status"]),
+        kind="response",
+        inplace=False,
+        random_seed=1234,
+    )
+    draws = prediction.predictions["time"].to_numpy()
+    assert draws.shape == (2, 15, 3)
+    assert (draws > 0).all()
+    assert np.isinf(draws).any()
+    assert np.isfinite(draws).any()
+
+    conditional = (
+        model.predict(
+            idata, data=new_data, kind="response_conditional", inplace=False, random_seed=1234
+        )
+        .predictions["time"]
+        .to_numpy()
+    )
+    assert (conditional[..., 1] >= 1.0).all()
+    assert (conditional[..., 2] <= 1.5).all()
+    assert np.isfinite(conditional[..., 2]).all()
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestCensoredResponses:
+    @pytest.mark.parametrize("family", ["weibull", "weibull_ph"])
+    def test_model_with_intercept(self, data_kidney, family):
+        priors = {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+            "sex": bmb.Prior("Normal", mu=0, sigma=2),
+            "age": bmb.Prior("Normal", mu=0, sigma=1),
+            "alpha": bmb.Prior("Gamma", alpha=3, beta=5),
+        }
+        model = bmb.Model(
+            "censored(time, status) ~ 1 + sex + age",
+            data_kidney,
+            family=family,
+            link="log",
+            priors=priors,
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        predict_oos(model, idata)
+        # Assert response is censored
+        assert isinstance(model.backend.model.observed_RVs[0].owner.op, pm.Censored.rv_type)
+
+    @pytest.mark.parametrize("family", ["weibull", "weibull_ph"])
+    def test_model_without_intercept(self, data_kidney, family):
+        priors = {
+            "sex": bmb.Prior("Normal", mu=0, sigma=2),
+            "age": bmb.Prior("Normal", mu=0, sigma=1),
+            "alpha": bmb.Prior("Gamma", alpha=3, beta=5),
+        }
+        model = bmb.Model(
+            "censored(time, status) ~ 0 + sex + age",
+            data_kidney,
+            family=family,
+            link="log",
+            priors=priors,
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        predict_oos(model, idata)
+        # Assert response is censored
+        assert isinstance(model.backend.model.observed_RVs[0].owner.op, pm.Censored.rv_type)
+
+    @pytest.mark.parametrize("family", ["weibull", "weibull_ph"])
+    def test_model_with_group_specific_effects(self, data_kidney, family):
+        # Model 3, with group-specific effects
+        priors = {
+            "alpha": bmb.Prior("Gamma", alpha=3, beta=5),
+            "sex": bmb.Prior("Normal", mu=0, sigma=1),
+            "age": bmb.Prior("Normal", mu=0, sigma=1),
+            "1|patient": bmb.Prior(
+                "Normal", mu=0, sigma=bmb.Prior("InverseGamma", alpha=5, beta=10)
+            ),
+        }
+        model = bmb.Model(
+            "censored(time, status) ~ 1 + sex + age + (1|patient)",
+            data_kidney,
+            family=family,
+            link="log",
+            priors=priors,
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        predict_oos(model, idata)
+        # Assert response is censored
+        assert isinstance(model.backend.model.observed_RVs[0].owner.op, pm.Censored.rv_type)
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestMultinomial:
+    def assert_predictions(self, model, idata):
+        y_name = model.response_term.label
+        response = idata.predictions[y_name].to_numpy()
+        assert (response.sum(-1).var((0, 1)) == 0).all()
+
+    def test_intercept_only(self, data_multinomial):
+        model = bmb.Model("counts(y1, y2, y3, y4) ~ 1", data_multinomial, family="multinomial")
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        idata = predict_oos(model, idata, data=model.data)
+        self.assert_predictions(model, idata)
+
+        # Out of sample with different number of rows, see issue #845
+        idata = predict_oos(model, idata, data=model.data.sample(frac=0.8, random_state=1211))
+        self.assert_predictions(model, idata)
+
+    def test_numerical_predictors(self, data_multinomial):
+        model = bmb.Model(
+            "counts(y1, y2, y3, y4) ~ treat + carry",
+            data_multinomial,
+            family="multinomial",
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        idata = predict_oos(model, idata, data=model.data)
+        self.assert_predictions(model, idata)
+
+        # Log likelihood computation
+        model.compute_log_likelihood(idata)
+        idata_2 = model.compute_log_likelihood(idata, data=data_multinomial, inplace=False)
+        name = "y1_y2_y3_y4"
+        assert (idata.log_likelihood[name] == idata_2.log_likelihood[name]).all().item()
+
+    def test_categorical_predictors(self, data_multinomial):
+        data_multinomial["treat"] = data_multinomial["treat"].replace({-0.5: "A", 0.5: "B"})
+        data_multinomial["carry"] = data_multinomial["carry"].replace({-1: "a", 0: "b", 1: "c"})
+
+        model = bmb.Model(
+            "counts(y1, y2, y3, y4) ~ treat + carry",
+            data_multinomial,
+            family="multinomial",
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        idata = predict_oos(model, idata, data=model.data)
+        self.assert_predictions(model, idata)
+
+    def test_group_specific_effects(self):
+        data = pd.DataFrame(
+            {
+                "state": ["A", "B", "C"],
+                "y1": [35298, 1885, 5775],
+                "y2": [167328, 20731, 21564],
+                "y3": [212682, 37716, 20222],
+                "y4": [37966, 5196, 3277],
+            }
+        )
+
+        model = bmb.Model(
+            "counts(y1, y2, y3, y4) ~ 1 + (1 | state)",
+            data,
+            family="multinomial",
+            noncentered=False,
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2, random_seed=121195)
+        idata = predict_oos(model, idata, data=model.data)
+        self.assert_predictions(model, idata)
+
+
+@pytest.mark.usefixtures("mock_pymc_sample")
+class TestDirichletMultinomial:
+    def assert_predictions(self, model, idata):
+        y_name = model.response_term.label
+        response = idata.predictions[y_name].to_numpy()
+        assert (response.sum(-1).var((0, 1)) == 0).all()
+
+    def test_intercept_only(self, data_multinomial):
+        model = bmb.Model(
+            "counts(y1, y2, y3, y4) ~ 1", data_multinomial, family="dirichlet_multinomial"
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+        idata = predict_oos(model, idata, model.data)
+        self.assert_predictions(model, idata)
+
+        # Out of sample with different number of rows, see issue #845
+        idata = predict_oos(model, idata, data=model.data.sample(frac=0.8, random_state=1211))
+        self.assert_predictions(model, idata)
+
+    def test_predictor(self, data_multinomial):
+        model = bmb.Model(
+            "counts(y1, y2, y3, y4) ~ 0 + treat",
+            data_multinomial,
+            family="dirichlet_multinomial",
+        )
+        model.build()
+        assert_ip_dlogp(model)
+        idata = model.fit(tune=200, draws=200, chains=2)
+        idata = predict_oos(model, idata, model.data)
+        self.assert_predictions(model, idata)
+
+
+@pytest.mark.real_sampling
+def test_competing_risks_predictions():
+    data = pd.DataFrame(
+        {
+            "time": [1.0, 2.0, 3.0, 4.0],
+            "status": ["right", "event", "event", "right"],
+            "cause": ["none", "cause_b", "cause_a", "none"],
+            "x": [0.0, 1.0, 2.0, 3.0],
+        }
+    )
+    model = bmb.Model("risks(time, status, cause) ~ x", data, family="exponential")
+    idata = model.fit(draws=200, tune=200, chains=2, cores=1, random_seed=1234)
+    response = model.response_term.label
+
+    in_sample = model.predict(idata, kind="response", inplace=False, random_seed=1234)
+    assert in_sample.posterior_predictive[response].shape == (2, 200, len(data))
+
+    in_sample_conditional = model.predict(
+        idata, kind="response_conditional", inplace=False, random_seed=1234
+    )
+    conditional_times = in_sample_conditional.posterior_predictive[response]
+    assert conditional_times.shape == (2, 200, len(data))
+    assert (conditional_times[..., [0, 3]] >= data["time"].to_numpy()[[0, 3]] - 1e-3).all()
+
+    in_sample_time_and_cause = model.predict(
+        idata, kind="time_and_cause", inplace=False, random_seed=1234
+    )
+    event_times = in_sample_time_and_cause.posterior_predictive[f"{response}_time"]
+    assert event_times.shape == (2, 200, len(data))
+    assert (event_times > 0).all()
+    causes = in_sample_time_and_cause.posterior_predictive[f"{response}_cause"]
+    assert causes.shape == (2, 200, len(data))
+    assert np.isin(causes, [1, 2]).all()
+
+    new_data = pd.DataFrame({"x": [4.0, 5.0]})
+    out_of_sample = model.predict(
+        idata, data=new_data, kind="response", inplace=False, random_seed=1234
+    )
+    assert out_of_sample.predictions[response].shape == (2, 200, len(new_data))
+
+    with pytest.raises(ValueError, match="Conditional competing-risks predictions require"):
+        model.predict(idata, data=new_data, kind="response_conditional", inplace=False)
+
+    out_of_sample_conditional = model.predict(
+        idata, data=data, kind="response_conditional", inplace=False, random_seed=1234
+    )
+    conditional_times = out_of_sample_conditional.predictions[response]
+    assert conditional_times.shape == (2, 200, len(data))
+    assert (conditional_times[..., [0, 3]] >= data["time"].to_numpy()[[0, 3]] - 1e-3).all()
+
+    out_of_sample_time_and_cause = model.predict(
+        idata, data=new_data, kind="time_and_cause", inplace=False, random_seed=1234
+    )
+    assert out_of_sample_time_and_cause.predictions[f"{response}_time"].shape == (
+        2,
+        200,
+        len(new_data),
+    )
+    causes = out_of_sample_time_and_cause.predictions[f"{response}_cause"]
+    assert causes.shape == (2, 200, len(new_data))
+    assert np.isin(causes, [1, 2]).all()
+
+    log_likelihood = model.compute_log_likelihood(idata, data=data, inplace=False)
+    assert log_likelihood.log_likelihood[response].shape == (2, 200, len(data))
+
+    with pytest.raises(ValueError, match="requires variables 'time', 'status', 'cause'"):
+        model.compute_log_likelihood(idata, data=new_data, inplace=False)
+
+    non_cr_model = bmb.Model("y ~ 1", pd.DataFrame({"y": [0.0]}))
+
+    with pytest.raises(ValueError, match="only available for competing-risks"):
+        non_cr_model.predict(None, kind="time_and_cause")
+
+    with pytest.raises(ValueError, match="only available for censored, truncated"):
+        non_cr_model.predict(None, kind="response_conditional")
+
+
+def test_weighted(mock_pymc_sample):
+    weights = 1 + np.random.poisson(lam=3, size=100)
+    y = np.random.exponential(scale=3, size=100)
+    data = pd.DataFrame({"w": weights, "y": y})
+    model = bmb.Model("weighted(y, w) ~ 1", data, family="exponential")
+    model.build()
+    assert_ip_dlogp(model)
+    idata = model.fit(chains=2)
+    model.predict(idata, kind="response")
+    model.predict(idata, kind="response", data=data)

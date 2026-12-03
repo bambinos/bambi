@@ -8,6 +8,7 @@ on:
       - "bambi/**"
       - "tests/**"
       - "pyproject.toml"
+      - ".pre-commit-config.yaml"
       - ".github/workflows/ci.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -15,61 +16,55 @@ on:
       - "bambi/**"
       - "tests/**"
       - "pyproject.toml"
+      - ".pre-commit-config.yaml"
       - ".github/workflows/ci.yml"
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: prefix-dev/setup-pixi@v0.10.1
+        with:
+          pixi-version: v0.76.2
+          environments: quality
+      - run: pixi run -e quality pre-commit run --all-files
+      - run: pixi run -e quality pylint bambi
+
   test:
+    needs: quality
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         pixi-env: ["py312", "py313", "py314"]
         pytensor-linker: ["cvm", "numba"]
-
-    name: CI on ${{ matrix.pixi-env }} | ${{ matrix.pytensor-linker }}
+        suite:
+          - { name: unit, path: tests/bambi/unit }
+          - { name: construction, path: tests/bambi/integration/construction }
+          - { name: execution, path: tests/bambi/integration/execution }
+          - { name: interpret, path: tests/interpret }
+    name: Tests ${{ matrix.suite.name }} | ${{ matrix.pixi-env }} | ${{ matrix.pytensor-linker }}
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-
       - uses: prefix-dev/setup-pixi@v0.10.1
         with:
           pixi-version: v0.76.2
           environments: ${{ matrix.pixi-env }}
-
-      - name: Compute environment hash
-        id: env-hash
-        shell: bash
-        run: |
-          pixi list \
-            --environment "${{ matrix.pixi-env }}" \
-            --json \
-            | sha256sum \
-            | awk '{print "hash="$1}' >> "$GITHUB_OUTPUT"
-
-      - name: Restore PyTensor compilation cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.pytensor
-          key: pytensor-${{ runner.os }}-${{ runner.arch }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}-${{ steps.env-hash.outputs.hash }}
-
-      - name: Run pre-commit checks
-        run: pixi run -e ${{ matrix.pixi-env }} pre-commit run --all
-
-      - name: Run pylint
-        run: pixi run -e ${{ matrix.pixi-env }} pylint bambi
-
-      - name: Run tests with Coverage
+      - name: Run tests with coverage
         env:
           PYTENSOR_FLAGS: linker=${{ matrix.pytensor-linker }}
-        run: pixi run -e ${{ matrix.pixi-env }} pytest -vv --cov=bambi --cov-report=term --cov-report=xml tests
-
-      - name: Check Coverage Report
-        run: pixi run -e ${{ matrix.pixi-env }} coverage report -m
-
+        run: |
+          pixi run -e ${{ matrix.pixi-env }} pytest -vv ${{ matrix.suite.path }} \
+            --cov=bambi --cov-branch --cov-report=term --cov-report=xml
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
-          env_vars: OS,PYTHON
-          name: codecov-umbrella
+          files: coverage.xml
+          flags: ${{ matrix.suite.name }}
+          name: ${{ matrix.suite.name }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}
           fail_ci_if_error: false
