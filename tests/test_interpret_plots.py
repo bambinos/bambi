@@ -3,6 +3,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
@@ -11,6 +12,7 @@ import bambi as bmb
 from bambi.interpret import plot_comparisons, plot_predictions, plot_slopes
 from bambi.interpret.effects import comparisons, predictions, slopes
 from bambi.interpret.plots import PlottingConfig, plot
+from bambi.interpret.utils import aggregate
 
 # Render plots to a buffer instead of rendering to stddout
 matplotlib.use("Agg")
@@ -352,6 +354,26 @@ class TestCommon:
         assert [ax.get_title() for ax in figure.axes] == [str(pig) for pig in pigs]
 
 
+def test_aggregate_statistic_columns():
+    key = "flower"
+    data = pd.DataFrame(
+        {
+            key: pd.Categorical(["a", "b", "a"]),
+            "estimated_size": [10, 20, 30],
+            "upper_body": [4, 5, 6],
+            "estimate": [2.0, 8.0, 4.0],
+            "lower_2.5%": [1.0, 6.0, 3.0],
+            "upper_97.5%": [3.0, 9.0, 7.0],
+        }
+    )
+
+    result = aggregate(data, by=key)
+
+    assert list(result) == [key, "estimate", "lower_2.5%", "upper_97.5%"]
+    assert result[key].tolist() == ["a", "b"]
+    np.testing.assert_allclose(result.iloc[:, 1:], [[3, 2, 5], [8, 6, 9]])
+
+
 class TestPredictions:
     """
     Tests the 'plot_predictions' function for different combinations of main, group,
@@ -425,6 +447,28 @@ class TestPredictions:
         model, idata = mtcars_fixture
         result = plot_predictions(model, idata, conditional=conditional, target=target)
         assert isinstance(result, Figure)
+
+    def test_average_by_preserves_response_categories(self):
+        data = pd.DataFrame(
+            {
+                "flower": ["red", "blue", "white"] * 2,
+                "upper_body": ["a", "a", "a", "b", "b", "b"],
+            }
+        )
+        model = bmb.Model("flower ~ upper_body", data, family="categorical")
+        model.build()
+        prior = model.prior_predictive(draws=3, random_seed=42)
+        idata = xr.DataTree.from_dict({"posterior": prior["prior"].ds})
+
+        summary = predictions(model, idata, average_by="upper_body", prob=None).summary
+
+        assert len(summary) == 6
+        grouped = summary.groupby("upper_body", observed=True)
+        assert grouped["flower_dim"].agg(set).to_dict() == {
+            "a": {"red", "blue", "white"},
+            "b": {"red", "blue", "white"},
+        }
+        np.testing.assert_allclose(grouped["estimate"].sum(), 1)
 
     @pytest.mark.parametrize("average_by", ["am", "drat", ["am", "drat"]])
     def test_average_by(self, mtcars_fixture, average_by):
