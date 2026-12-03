@@ -14,7 +14,7 @@ from pytensor.graph.rewriting.utils import rewrite_graph
 import bambi as bmb
 
 from tests3.integration.construction.helpers import ModelComparison
-from tests3.integration.construction.scalar_response_scalar_parameters.family_loglogistic import (
+from tests3.integration.construction.scalar_response_scalar_parameters.test_family_loglogistic import (
     loglogistic_reference_logp,
 )
 

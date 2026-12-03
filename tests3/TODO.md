@@ -37,7 +37,7 @@ En todos los casos, heredar de `ModelComparison` y comparar los datos, priors,
 determinísticas, dimensiones, coordenadas y likelihood del grafo de referencia.
 Los nombres de clase y los comentarios deben describir las features cubiertas.
 Los archivos por familia se llaman `family_<clave>.py`. Las familias de cura
-comparten `test_cure.py`.
+comparten `test_families_cure.py`.
 
 Consultar la implementación vigente al empezar cada familia.
 
@@ -59,7 +59,7 @@ hacer la comparación del logp en el test de la familia que la necesita.
 
 ### `gaussian`
 
-Archivo `family_gaussian.py`. Es la familia representativa de esta superfamilia.
+Archivo `test_family_gaussian.py`. Es la familia representativa de esta superfamilia.
 
 - [x] Términos comunes y grupales, contrastes e interacciones, centrado y priors.
 - [x] Parámetros auxiliares modelizados, smooths, HSGP y expresiones nonlinear.
@@ -70,7 +70,7 @@ Mantener esta cobertura como referencia para las otras familias.
 
 ### `t`
 
-Archivo `family_t.py`. Parámetros `mu`, `sigma` y `nu`. Links por defecto
+Archivo `test_family_t.py`. Parámetros `mu`, `sigma` y `nu`. Links por defecto
 identidad, log y log.
 
 | Estado | Modelo | Qué verificar |
@@ -85,7 +85,7 @@ identidad, log y log.
 
 ### `bernoulli`
 
-Archivo `family_bernoulli.py`. Parámetro `p`, link por defecto logit.
+Archivo `test_family_bernoulli.py`. Parámetro `p`, link por defecto logit.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ Archivo `family_bernoulli.py`. Parámetro `p`, link por defecto logit.
 
 ### `binomial`
 
-Archivo `family_binomial.py`. Parámetro `p`, link por defecto logit. El número
+Archivo `test_family_binomial.py`. Parámetro `p`, link por defecto logit. El número
 de ensayos `n` viene de la respuesta.
 
 | Estado | Modelo | Qué verificar |
@@ -106,7 +106,7 @@ de ensayos `n` viene de la respuesta.
 
 ### `beta_binomial`
 
-Archivo `family_beta_binomial.py`. Parámetros `mu` y `kappa`, links logit y
+Archivo `test_family_beta_binomial.py`. Parámetros `mu` y `kappa`, links logit y
 log. El total `n` viene de la respuesta.
 
 | Estado | Modelo | Qué verificar |
@@ -117,7 +117,7 @@ log. El total `n` viene de la respuesta.
 
 ### `poisson`
 
-Archivo `family_poisson.py`. Parámetro `mu`, link por defecto log.
+Archivo `test_family_poisson.py`. Parámetro `mu`, link por defecto log.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -127,7 +127,7 @@ Archivo `family_poisson.py`. Parámetro `mu`, link por defecto log.
 
 ### `negativebinomial`
 
-Archivo `family_negativebinomial.py`. Parámetros `mu` y `alpha`, ambos con
+Archivo `test_family_negativebinomial.py`. Parámetros `mu` y `alpha`, ambos con
 link log por defecto.
 
 | Estado | Modelo | Qué verificar |
@@ -140,7 +140,7 @@ link log por defecto.
 
 ### `beta`
 
-Archivo `family_beta.py`. Parámetros `mu` y `kappa`, links logit y log.
+Archivo `test_family_beta.py`. Parámetros `mu` y `kappa`, links logit y log.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ Archivo `family_beta.py`. Parámetros `mu` y `kappa`, links logit y log.
 
 ### `exponential`
 
-Archivo `family_exponential.py`. Parámetro `mu`, link por defecto log.
+Archivo `test_family_exponential.py`. Parámetro `mu`, link por defecto log.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ Archivo `family_exponential.py`. Parámetro `mu`, link por defecto log.
 
 ### `gamma`
 
-Archivo `family_gamma.py`. Parámetros `mu` y `alpha`, links por defecto
+Archivo `test_family_gamma.py`. Parámetros `mu` y `alpha`, links por defecto
 inverse y log.
 
 | Estado | Modelo | Qué verificar |
@@ -170,7 +170,7 @@ inverse y log.
 
 ### `wald`
 
-Archivo `family_wald.py`. Parámetros `mu` y `lam`, links inverse_squared y
+Archivo `test_family_wald.py`. Parámetros `mu` y `lam`, links inverse_squared y
 log.
 
 | Estado | Modelo | Qué verificar |
@@ -181,7 +181,7 @@ log.
 
 ### `weibull`
 
-Archivo `family_weibull.py`. Parámetros `mu` y `alpha`, links log.
+Archivo `test_family_weibull.py`. Parámetros `mu` y `alpha`, links log.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -191,7 +191,7 @@ Archivo `family_weibull.py`. Parámetros `mu` y `alpha`, links log.
 
 ### `weibull_ph`
 
-Archivo `family_weibull_ph.py`. Parámetros `lam` y `alpha`, links log.
+Archivo `test_family_weibull_ph.py`. Parámetros `lam` y `alpha`, links log.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ Archivo `family_weibull_ph.py`. Parámetros `lam` y `alpha`, links log.
 
 ### `lognormal`
 
-Archivo `family_lognormal.py`. Parámetros `mu` y `sigma`, links identidad y
+Archivo `test_family_lognormal.py`. Parámetros `mu` y `sigma`, links identidad y
 log. `mu` representa la localización de log(Y).
 
 | Estado | Modelo | Qué verificar |
@@ -212,7 +212,7 @@ log. `mu` representa la localización de log(Y).
 
 ### `loglogistic`
 
-Archivo `family_loglogistic.py`. Parámetros `mu` y `alpha`, links identidad
+Archivo `test_family_loglogistic.py`. Parámetros `mu` y `alpha`, links identidad
 y log. Log(Y) tiene localización `mu` y escala `alpha`.
 
 | Estado | Modelo | Qué verificar |
@@ -223,7 +223,7 @@ y log. Log(Y) tiene localización `mu` y escala `alpha`.
 
 ### `laplace`
 
-Archivo `family_laplace.py`. Parámetros `mu` y `b`, links identidad y log.
+Archivo `test_family_laplace.py`. Parámetros `mu` y `b`, links identidad y log.
 
 | Estado | Modelo | Qué verificar |
 | --- | --- | --- |
@@ -233,7 +233,7 @@ Archivo `family_laplace.py`. Parámetros `mu` y `b`, links identidad y log.
 
 ### `asymmetriclaplace`
 
-Archivo `family_asymmetriclaplace.py`. Parámetros declarados `mu`, `b` y
+Archivo `test_family_asymmetriclaplace.py`. Parámetros declarados `mu`, `b` y
 `kappa`, links identidad, log y log.
 
 | Estado | Modelo | Qué verificar |
@@ -247,7 +247,7 @@ declara `mu`, `b` y `kappa`. Seguir la interfaz declarada al elegir los casos.
 
 ### `exgaussian`
 
-Archivo `family_exgaussian.py`. Parámetros `mu`, `sigma` y `nu`, links
+Archivo `test_family_exgaussian.py`. Parámetros `mu`, `sigma` y `nu`, links
 identidad, log y log. `nu` es la media del componente exponencial.
 
 | Estado | Modelo | Qué verificar |
@@ -258,7 +258,7 @@ identidad, log y log. `nu` es la media del componente exponencial.
 
 ### `vonmises`
 
-Archivo `family_vonmises.py`. Parámetros `mu` y `kappa`, links identidad
+Archivo `test_family_vonmises.py`. Parámetros `mu` y `kappa`, links identidad
 y log.
 
 | Estado | Modelo | Qué verificar |
@@ -276,7 +276,7 @@ incluyan ceros y valores positivos.
 
 ### `hurdle_poisson`
 
-Archivo `family_hurdle_poisson.py`. Parámetros `mu` y `psi`, links log y
+Archivo `test_family_hurdle_poisson.py`. Parámetros `mu` y `psi`, links log y
 logit.
 
 | Estado | Modelo | Qué verificar |
@@ -287,7 +287,7 @@ logit.
 
 ### `hurdle_negativebinomial`
 
-Archivo `family_hurdle_negativebinomial.py`. Parámetros `mu`, `alpha` y
+Archivo `test_family_hurdle_negativebinomial.py`. Parámetros `mu`, `alpha` y
 `psi`, links log, log y logit.
 
 | Estado | Modelo | Qué verificar |
@@ -298,7 +298,7 @@ Archivo `family_hurdle_negativebinomial.py`. Parámetros `mu`, `alpha` y
 
 ### `hurdle_gamma`
 
-Archivo `family_hurdle_gamma.py`. Parámetros `mu`, `alpha` y `psi`,
+Archivo `test_family_hurdle_gamma.py`. Parámetros `mu`, `alpha` y `psi`,
 links log, log y logit.
 
 | Estado | Modelo | Qué verificar |
@@ -309,7 +309,7 @@ links log, log y logit.
 
 ### `hurdle_lognormal`
 
-Archivo `family_hurdle_lognormal.py`. Parámetros `mu`, `sigma` y `psi`,
+Archivo `test_family_hurdle_lognormal.py`. Parámetros `mu`, `sigma` y `psi`,
 links identidad, log y logit.
 
 | Estado | Modelo | Qué verificar |
@@ -320,7 +320,7 @@ links identidad, log y logit.
 
 ### `zero_inflated_poisson`
 
-Archivo `family_zero_inflated_poisson.py`. Parámetros `mu` y `psi`,
+Archivo `test_family_zero_inflated_poisson.py`. Parámetros `mu` y `psi`,
 links log y logit.
 
 | Estado | Modelo | Qué verificar |
@@ -331,7 +331,7 @@ links log y logit.
 
 ### `zero_inflated_negativebinomial`
 
-Archivo `family_zero_inflated_negativebinomial.py`. Parámetros `mu`,
+Archivo `test_family_zero_inflated_negativebinomial.py`. Parámetros `mu`,
 `alpha` y `psi`, links log, log y logit.
 
 | Estado | Modelo | Qué verificar |
@@ -342,7 +342,7 @@ Archivo `family_zero_inflated_negativebinomial.py`. Parámetros `mu`,
 
 ### `zero_inflated_binomial`
 
-Archivo `family_zero_inflated_binomial.py`. Parámetros `p` y `psi`,
+Archivo `test_family_zero_inflated_binomial.py`. Parámetros `p` y `psi`,
 ambos con link logit. `n` viene de la respuesta.
 
 | Estado | Modelo | Qué verificar |
@@ -358,7 +358,7 @@ los cortes siguen siendo escalares por observación.
 
 ### `zero_one_inflated_beta`
 
-Archivo `family_zero_one_inflated_beta.py`. Parámetros `mu`, `kappa`,
+Archivo `test_family_zero_one_inflated_beta.py`. Parámetros `mu`, `kappa`,
 `zoi` y `coi`, links logit, log, logit y logit.
 
 | Estado | Modelo | Qué verificar |
@@ -369,7 +369,7 @@ Archivo `family_zero_one_inflated_beta.py`. Parámetros `mu`, `kappa`,
 
 ### `ordered_beta`
 
-Archivo `family_ordered_beta.py`. Parámetros `mu`, `kappa`, `cut0` y
+Archivo `test_family_ordered_beta.py`. Parámetros `mu`, `kappa`, `cut0` y
 `logdelta`, links logit, log, identidad e identidad.
 
 | Estado | Modelo | Qué verificar |
@@ -386,7 +386,7 @@ ordenados debe ser explícita en la referencia PyMC.
 ## Familias cure
 
 Los seis grupos de casos y sus helpers están en
-[`test_cure.py`](integration/construction/scalar_response_scalar_parameters/test_cure.py).
+[`test_families_cure.py`](integration/construction/scalar_response_scalar_parameters/test_families_cure.py).
 
 `cure` es la probabilidad de no experimentar el evento. Los tiempos de los
 sujetos curados tienen masa en infinito. Para censura derecha en un tiempo

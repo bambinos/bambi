@@ -5,6 +5,7 @@ import pytest
 from tests.bambi.integration.conftest import data_1d_single_group as data_1d_single_group
 from tests.bambi.integration.conftest import data_2d_multiple_groups as data_2d_multiple_groups
 from tests.bambi.integration.conftest import data_crossed as data_crossed
+from tests.bambi.integration.conftest import data_inhaler as data_inhaler
 from tests.bambi.integration.conftest import data_n100 as data_n100
 from tests.bambi.integration.conftest import zero_one_data as zero_one_data
 from tests.conftest import data_1d_multiple_groups as data_1d_multiple_groups

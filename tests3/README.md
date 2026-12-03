@@ -4,9 +4,9 @@ Esta guía reúne los criterios de cobertura, organización y escritura de los
 tests de construcción de la migración en `tests3`. Consultar también las
 instrucciones de desarrollo de `AGENTS.md` en la raíz del repositorio.
 
-El [archivo Student-t](integration/construction/scalar_response_scalar_parameters/family_t.py)
+El [archivo Student-t](integration/construction/scalar_response_scalar_parameters/test_family_t.py)
 muestra cómo cubrir las particularidades de una nueva familia con pocos casos.
-El [archivo gaussiano](integration/construction/scalar_response_scalar_parameters/family_gaussian.py)
+El [archivo gaussiano](integration/construction/scalar_response_scalar_parameters/test_family_gaussian.py)
 contiene la cobertura amplia de las features compartidas. El
 [catálogo gaussiano](../tests_gaussian_models.md) describe los modelos que dieron
 origen a esos casos. Sus IDs sirven para organizar el catálogo.
@@ -14,6 +14,10 @@ origen a esos casos. Sus IDs sirven para organizar el catálogo.
 El [spec de familias con respuesta y parámetros escalares](TODO.md) enumera las
 familias de `scalar_response_scalar_parameters/`, sus casos propuestos y qué
 verificar en cada referencia PyMC.
+
+El [spec de familias con respuesta escalar y parámetros vectoriales](integration/construction/scalar_response_vector_parameters/TODO.md)
+propone la cobertura de Categorical, las ordinales y el caso de riesgos
+competitivos.
 
 ## Dónde va cada caso
 
@@ -24,14 +28,14 @@ tests3/
     integration/
         construction/
             scalar_response_scalar_parameters/
-                family_gaussian.py
-                family_t.py
+                test_family_gaussian.py
+                test_family_t.py
             helpers.py
 ```
 
-Dentro de cada carpeta, poner los casos de una familia en su archivo `family_*.py`. Por ejemplo, los casos de Bernoulli pueden ir en `family_bernoulli.py` dentro de la misma carpeta. Para una respuesta escalar con parámetros vectoriales, como Categorical, la carpeta sería `scalar_response_vector_parameters/`. Para una respuesta vectorial con parámetros vectoriales, como Multinomial, sería `vector_response_vector_parameters/`.
+Dentro de cada carpeta, poner los casos de una familia en su archivo `test_family_*.py`. Por ejemplo, los casos de Bernoulli pueden ir en `test_family_bernoulli.py` dentro de la misma carpeta. Para una respuesta escalar con parámetros vectoriales, como Categorical, la carpeta sería `scalar_response_vector_parameters/`. Para una respuesta vectorial con parámetros vectoriales, como Multinomial, sería `vector_response_vector_parameters/`.
 
-Las familias de cura comparten [`test_cure.py`](integration/construction/scalar_response_scalar_parameters/test_cure.py), que reúne los casos, los datos y la comparación del logp bajo censura.
+Las familias de cura comparten [`test_families_cure.py`](integration/construction/scalar_response_scalar_parameters/test_families_cure.py), que reúne los casos, los datos y la comparación del logp bajo censura. Las familias ordinales comparten [`test_families_ordinal.py`](integration/construction/scalar_response_vector_parameters/test_families_ordinal.py). Usar `test_families_*.py` cuando un archivo agrupa varias familias.
 
 ## Cobertura de cada familia
 
@@ -238,10 +242,10 @@ notebook `docs/notebooks/nonlinear_expressions.ipynb` con
 
 ```bash
 pixi run -e dev pytest tests3
-pixi run -e dev pytest tests3/integration/construction/scalar_response_scalar_parameters/family_t.py
+pixi run -e dev pytest tests3/integration/construction/scalar_response_scalar_parameters/test_family_t.py
 ```
 
-La configuración de pytest de `tests3` incluye los archivos `family_*.py`.
+Los archivos de tests siguen el patrón de descubrimiento estándar de pytest.
 
 Durante esta migración, verificar los cambios ejecutando `tests3`. Para seleccionar
 un caso, usar su nombre de clase con `-k`. Los comandos del agente deben aplicar
