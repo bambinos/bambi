@@ -97,17 +97,12 @@ def _extract_dim_columns(summary_df: DataFrame, var_names: list[str]) -> list[st
     list[str]
         Dimension column names found in the summary.
     """
-    # Exclude metadata and statistic columns
     metadata_cols = ["term", "estimate_type", "value"]
-    stat_keywords = ["estimate", "lower", "upper"]
 
     dim_cols = [
         col
         for col in summary_df.columns
-        if "_dim" in col.lower()
-        and col not in metadata_cols
-        and col not in var_names
-        and not any(keyword in col for keyword in stat_keywords)
+        if "_dim" in col.lower() and col not in metadata_cols and col not in var_names
     ]
 
     return dim_cols
