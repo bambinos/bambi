@@ -449,6 +449,60 @@ def test_custom_prior(data_random_n100):
     assert coefficient.str_repr() == "continuous2 ~ Normal(0, 5)"
 
 
+def test_regularized_horseshoe_prior(data_random_n100):
+    priors = {"c(continuous2, continuous3)": bmb.Prior("RegularizedHorseshoe", slab_scale=1.5)}
+    model = bmb.Model("continuous1 ~ c(continuous2, continuous3)", data_random_n100, priors=priors)
+    model.build()
+    pymc_model = model.backend.model
+    name = "c(continuous2, continuous3)"
+
+    free_rv_names = {rv.name for rv in pymc_model.free_RVs}
+    assert {f"{name}_tau", f"{name}_lam", f"{name}_c2_raw", f"{name}_raw"} <= free_rv_names
+    assert name in {det.name for det in pymc_model.deterministics}
+    assert pymc_model[f"{name}_c2_raw"].str_repr() == f"{name}_c2_raw ~ InverseGamma(2, 2)"
+
+
+def test_regularized_horseshoe_common_prior(data_random_n100):
+    # "common" gives each common term its own regularized horseshoe; the intercept keeps its prior
+    priors = {
+        "common": bmb.Prior("RegularizedHorseshoe", slab_scale=1.5),
+        "Intercept": bmb.Prior("Normal", mu=0, sigma=5),
+    }
+    model = bmb.Model("continuous1 ~ continuous2 + continuous3", data_random_n100, priors=priors)
+    model.build()
+    pymc_model = model.backend.model
+    free_rv_names = {rv.name for rv in pymc_model.free_RVs}
+
+    for name in ["continuous2", "continuous3"]:
+        assert {f"{name}_tau", f"{name}_lam", f"{name}_c2_raw", f"{name}_raw"} <= free_rv_names
+    assert pymc_model["Intercept_centered"].owner.op.name == "normal"
+
+
+def _regularized_horseshoe_draws(**kwargs):
+    from bambi.backend.pymc.utils import regularized_horseshoe
+
+    with pm.Model(coords={"coef": range(3)}):
+        regularized_horseshoe("b", dims="coef", **kwargs)
+        prior = pm.sample_prior_predictive(draws=2000, random_seed=1234).prior
+    return {name: prior[name].stack(sample=("chain", "draw")).to_numpy() for name in prior}
+
+
+def test_regularized_horseshoe_slab_bounds_scale():
+    # The slab caps the scale of every coefficient: tau * lam_tilde <= c
+    slab_scale = 0.5
+    draws = _regularized_horseshoe_draws(slab_scale=slab_scale, slab_nu=4)
+    scale = np.abs(draws["b"] / draws["b_raw"])
+    c = slab_scale * np.sqrt(draws["b_c2_raw"])
+    assert np.all(scale <= c * (1 + 1e-9))
+
+
+def test_regularized_horseshoe_wide_slab_is_horseshoe():
+    # With a very wide slab, lam_tilde equals lam and the prior is the horseshoe
+    draws = _regularized_horseshoe_draws(slab_scale=1e8)
+    horseshoe = draws["b_raw"] * draws["b_tau"] * draws["b_lam"]
+    np.testing.assert_allclose(draws["b"], horseshoe, rtol=1e-6)
+
+
 def test_unused_prior_in_model_warns(data_random_n100):
     # Issue #815: this used to be silently ignored, so the model was fit with the automatic prior.
     prior = bmb.Prior("Normal", mu=0, sigma=1)
