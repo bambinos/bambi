@@ -382,6 +382,60 @@ def horseshoe(name, tau_nu=3, lam_nu=1, dims=None):
     return beta
 
 
+def regularized_horseshoe(
+    name, tau_nu=3, lam_nu=1, tau_sigma=1, slab_scale=2, slab_nu=4, dims=None
+):
+    """Define coefficients with a regularized horseshoe prior.
+
+    This is an internal helper that constructs the PyMC random variables
+    corresponding to the regularized horseshoe prior of Piironen and Vehtari (2017)
+    for regression coefficients. It is not intended to be called directly by users.
+
+    The slab bounds the scale of every coefficient by ``c``, where
+    ``c ** 2 ~ InverseGamma(slab_nu / 2, slab_nu * slab_scale ** 2 / 2)``. Coefficients
+    whose local scale is small are shrunk like in the horseshoe, and large ones are
+    regularized as if they had a ``Normal(0, c)`` prior. As ``slab_scale`` grows, the
+    prior approaches the horseshoe.
+
+    Parameters
+    ----------
+    name : str
+        Base name of the coefficient as registered in the PyMC model.
+    tau_nu : int or float
+        Degrees of freedom of the global scale parameter `tau`. Default is 3.
+    lam_nu : int or float
+        Degrees of freedom of the local scale parameter `lam`.
+        Default is 1 (equivalent to a Half-Cauchy).
+    tau_sigma : int or float
+        Scale of the global scale parameter `tau`. Default is 1.
+    slab_scale : int or float
+        Scale of the slab. Default is 2.
+    slab_nu : int or float
+        Degrees of freedom of the slab. Default is 4.
+    dims : str or sequence of str, optional
+        Dimensions passed to PyMC. Default is `None`.
+
+    Returns
+    -------
+    pm.Deterministic
+        Deterministic PyMC variable representing coefficients with a regularized
+        horseshoe prior.
+
+    References
+    ----------
+    Piironen, J., & Vehtari, A. (2017). Sparsity information and regularization in the
+    horseshoe and other shrinkage priors. Electronic Journal of Statistics, 11(2).
+    """
+    tau = pm.HalfStudentT(f"{name}_tau", nu=tau_nu, sigma=tau_sigma)
+    lam = pm.HalfStudentT(f"{name}_lam", nu=lam_nu, dims=dims)
+    c2_raw = pm.InverseGamma(f"{name}_c2_raw", alpha=slab_nu / 2, beta=slab_nu / 2)
+    c2 = slab_scale**2 * c2_raw
+    lam_tilde = pt.sqrt(c2 * lam**2 / (c2 + tau**2 * lam**2))
+    beta_raw = pm.Normal(f"{name}_raw", 0, 1, dims=dims)
+    beta = pm.Deterministic(name, beta_raw * tau * lam_tilde, dims=dims)
+    return beta
+
+
 MAPPING = {
     "AdjacentCategory": pm.Categorical,
     "ContinuationRatio": pm.Categorical,
@@ -395,6 +449,7 @@ MAPPING = {
     "LogLogistic": LogLogistic,
     "OrderedBeta": OrderedBeta,
     "OrderedStereotype": pm.Categorical,
+    "RegularizedHorseshoe": regularized_horseshoe,
     "StoppingRatio": pm.Categorical,
     "ZeroOneInflatedBeta": ZeroOneInflatedBeta,
 }
