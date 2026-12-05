@@ -70,6 +70,22 @@ def test_prepare_data_requires_complete_rows_for_all_count_columns(response_data
         prepare_data(data, formula, parameters, dropna=True)
 
 
+def test_prior_predictive_accepts_single_var_name(mocker):
+    data = pd.DataFrame({"y": [1, 3, 2], "height_cm": [150, 175, 160]})
+    model = bmb.Model("y ~ height_cm", data)
+    model.built = True
+    model.backend = mocker.Mock()
+
+    model.prior_predictive(draws=2, var_names="height_cm", random_seed=123)
+    model.prior_predictive(draws=2, random_seed=123)
+
+    # A string selects a single variable. Omitting the argument selects all variables.
+    assert model.backend.prior_predictive.call_args_list == [
+        mocker.call(draws=2, var_names=["height_cm"], omit_offsets=True, random_seed=123),
+        mocker.call(draws=2, var_names=None, omit_offsets=True, random_seed=123),
+    ]
+
+
 # Bayesian R^2
 def make_idata(posterior_vars, observed=None):
     """Build a DataTree with fixed posterior draws and optional observed data.
