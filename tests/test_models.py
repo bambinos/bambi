@@ -2737,6 +2737,14 @@ def test_offset_suffix_aliases_remain_in_prior_and_posterior(nonlinear, omit_off
     assert ("group_offset_offset" in posterior) is not omit_offsets
 
 
+def test_prior_predictive_accepts_single_var_name():
+    data = pd.DataFrame({"y": [1, 3, 2], "height_cm": [150, 175, 160]})
+    model = bmb.Model("y ~ height_cm", data)
+    model.build()
+    prior = model.prior_predictive(draws=2, var_names="height_cm", random_seed=123)
+    assert set(prior["prior"].data_vars) == {"height_cm"}
+
+
 @pytest.mark.usefixtures("mock_pymc_sample")
 @pytest.mark.parametrize("override", [False, True])
 def test_offset_inventory_respects_prior_override(override):

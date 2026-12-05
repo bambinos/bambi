@@ -223,6 +223,9 @@ class PyMCModel:
         prior_only=False,
         random_seed=None,
     ):
+        if isinstance(var_names, str):
+            var_names = [var_names]
+
         if prior_only:
             unobserved_rvs_names = []
             flat_rvs = []
