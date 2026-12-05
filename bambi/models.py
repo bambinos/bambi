@@ -1205,6 +1205,7 @@ class Model:
         """
         self._check_built()
 
+        var_names = [var_names] if isinstance(var_names, str) else var_names
         return self.backend.prior_predictive(
             draws=draws,
             var_names=var_names,
