@@ -391,10 +391,10 @@ def regularized_horseshoe(
     corresponding to the regularized horseshoe prior of Piironen and Vehtari (2017)
     for regression coefficients. It is not intended to be called directly by users.
 
-    The slab bounds the scale of every coefficient by ``c``, where
-    ``c ** 2 ~ InverseGamma(slab_nu / 2, slab_nu * slab_scale ** 2 / 2)``. Coefficients
+    The slab bounds the scale of every coefficient by `c`, where
+    `c ** 2 ~ InverseGamma(slab_nu / 2, slab_nu * slab_scale ** 2 / 2)`. Coefficients
     whose local scale is small are shrunk like in the horseshoe, and large ones are
-    regularized as if they had a ``Normal(0, c)`` prior. As ``slab_scale`` grows, the
+    regularized as if they had a `Normal(0, c)` prior. As `slab_scale` grows, the
     prior approaches the horseshoe.
 
     Parameters
