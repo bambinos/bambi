@@ -14,7 +14,8 @@ from bambi.causal.validate import (
     validate_design,
     validate_family,
 )
-from bambi.interpret.effects import get_summary_stats
+from bambi.interpret import predictions
+from bambi.interpret.effects import _average_draws, get_summary_stats
 from bambi.utils import as_dataset
 
 
@@ -25,6 +26,7 @@ def _finite(array, name):
 
 
 def _parameter(model, posterior, name, template=None, original=None):
+    """Resolve a likelihood parameter from interpret's prediction tree."""
     component = model.parameters[name]
     key = component.label
     if key in posterior:
@@ -65,10 +67,32 @@ def _success_event(model, outcome, event):
     return chosen, success
 
 
-def _outcome_mean(model, posterior, original, family, outcome, event):
+def _prediction_draws(model, idata, data, include_group_specific):
+    """Return response-parameter draws produced by ``bambi.interpret``."""
+    result = predictions(
+        model,
+        idata,
+        target="mean",
+        prob=None,
+        data=data,
+        include_group_specific=include_group_specific,
+    )
+    posterior = as_dataset(result.draws["predictions"])
+    value = as_dataset(result.draws["estimates"])["estimate"]
+    original = as_dataset(idata["posterior"])
+    for dim in ("chain", "draw"):
+        if dim not in value.coords or not value[dim].equals(original[dim]):
+            raise ValueError(f"Prediction changed posterior {dim} coordinates.")
+    if set(value.dims) != {"chain", "draw", "__obs__"}:
+        raise ValueError("Unsupported likelihood parent parameter dimensions.")
+    return posterior, original
+
+
+def _outcome_mean(model, idata, data, family, outcome, event, include_group_specific):
+    """Compute family response means from interpret's unit-level parameter draws."""
     parent = model.family.likelihood.parent
+    posterior, original = _prediction_draws(model, idata, data, include_group_specific)
     mean = _parameter(model, posterior, parent)
-    # Check every auxiliary parameter, including ones not needed in the mean formula.
     parameters = {parent: mean}
     for name in model.family.likelihood.params:
         if name != parent:
@@ -96,7 +120,7 @@ def _outcome_mean(model, posterior, original, family, outcome, event):
     return _finite(mean, "outcome mean"), chosen
 
 
-def _predict_means(
+def _response_means(
     model, idata, data, treatment, values, family, outcome, event, include_group_specific
 ):
     blocks = []
@@ -111,38 +135,33 @@ def _predict_means(
     if include_group_specific:
         group_specific_levels(model, stacked)
     stacked = stacked.drop(columns=outcome, errors="ignore")
-    predicted = model.predict(
-        idata=idata,
-        data=stacked,
-        kind="response_params",
-        inplace=False,
-        include_group_specific=include_group_specific,
+    mean, chosen = _outcome_mean(
+        model, idata, stacked, family, outcome, event, include_group_specific
     )
-    posterior = as_dataset(predicted["predictions"])
-    original = as_dataset(idata["posterior"])
-    for dim in ("chain", "draw"):
-        if dim not in posterior.coords or not posterior[dim].equals(original[dim]):
-            raise ValueError(f"Prediction changed posterior {dim} coordinates.")
-    mean, chosen = _outcome_mean(model, posterior, original, family, outcome, event)
     if mean.sizes["__obs__"] != len(stacked):
         raise ValueError("Prediction row count does not match positional intervention blocks.")
-    return mean, chosen
-
-
-def _standardize(mean, values, size, groups, weights):
-    by_value = []
+    arms = []
+    size = len(data)
     for position, _ in enumerate(values):
-        block = mean.isel(__obs__=slice(position * size, (position + 1) * size))
-        block = block.assign_coords(__obs__=np.arange(size))
+        arm = mean.isel(__obs__=slice(position * size, (position + 1) * size))
+        arms.append(arm.assign_coords(__obs__=np.arange(size)))
+    return xr.concat(arms, dim=pd.Index(values, name="intervention")), chosen
+
+
+def _average_response_means(mean, values, groups, weights):
+    by_value = []
+    for value in values:
+        block = mean.sel(intervention=value, drop=True)
         by_group = []
         for indices, _ in groups:
-            normalized = weights[indices] / weights[indices].sum()
-            weighted = block.isel(__obs__=indices) * xr.DataArray(
-                normalized,
-                dims="__obs__",
-                coords={"__obs__": indices},
+            subset = block.isel(__obs__=indices).assign_coords(__obs__=np.arange(len(indices)))
+            averaged, _ = _average_draws(
+                subset,
+                pd.DataFrame(index=range(len(indices))),
+                "all",
+                weights[indices],
             )
-            by_group.append(weighted.sum("__obs__"))
+            by_group.append(averaged.isel(__obs__=0, drop=True))
         by_value.append(xr.concat(by_group, dim=pd.Index(range(len(groups)), name="stratum")))
     return xr.concat(by_value, dim=pd.Index(values, name="intervention")).transpose(
         "chain", "draw", "intervention", "stratum"
@@ -303,11 +322,12 @@ def _g_computation(
     all_values = values.copy()
     if reference_value is not None and reference_value not in all_values:
         all_values.append(reference_value)
-    mean, chosen = _predict_means(
+    mean, chosen = _response_means(
         model, idata, data, treatment, all_values, family, outcome, event, include_group_specific
     )
     standardized = _finite(
-        _standardize(mean, all_values, len(data), groups, weights), "standardized outcome mean"
+        _average_response_means(mean, all_values, groups, weights),
+        "standardized outcome mean",
     )
     effects, rows = _effect_rows(
         standardized, values, estimand, comparison, reference_value, groups, weights
@@ -461,6 +481,8 @@ def ate(
 ):
     """Estimate an average, conditional, or group average treatment effect.
 
+    This wrapper is built on :mod:`bambi.interpret` predictions and averaging.
+
     Parameters
     ----------
     model : bambi.Model
@@ -508,8 +530,9 @@ def ate(
     Notes
     -----
     Researchers must justify exchangeability, positivity, consistency, and a correct outcome
-    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
-    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    model; Bambi cannot check these causal assumptions. A statistical contrast alone does not
+    identify a causal effect. Posterior uncertainty is conditional on the fixed reference
+    population in ``data``. No predictive noise, posterior resampling, or
     new-group sampling is added.
     """
     if conditional is not None and by is not None:
@@ -596,6 +619,8 @@ def att(
 ):
     """Estimate the average treatment effect among treated units.
 
+    This wrapper is built on :mod:`bambi.interpret` predictions and averaging.
+
     Parameters
     ----------
     model : bambi.Model
@@ -642,8 +667,9 @@ def att(
     Notes
     -----
     Researchers must justify exchangeability, positivity, consistency, and a correct outcome
-    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
-    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    model; Bambi cannot check these causal assumptions. A statistical contrast alone does not
+    identify a causal effect. Posterior uncertainty is conditional on the fixed reference
+    population in ``data``. No predictive noise, posterior resampling, or
     new-group sampling is added.
     """
     return _target_effect(
@@ -685,6 +711,8 @@ def atu(
     use_hdi=True,
 ):
     """Estimate the average treatment effect among untreated units.
+
+    This wrapper is built on :mod:`bambi.interpret` predictions and averaging.
 
     Parameters
     ----------
@@ -732,8 +760,9 @@ def atu(
     Notes
     -----
     Researchers must justify exchangeability, positivity, consistency, and a correct outcome
-    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
-    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    model; Bambi cannot check these causal assumptions. A statistical contrast alone does not
+    identify a causal effect. Posterior uncertainty is conditional on the fixed reference
+    population in ``data``. No predictive noise, posterior resampling, or
     new-group sampling is added.
     """
     return _target_effect(
@@ -775,6 +804,8 @@ def dose_response(
     use_hdi=True,
 ):
     """Estimate standardized means or contrasts across numeric treatment values.
+
+    This wrapper is built on :mod:`bambi.interpret` predictions and averaging.
 
     Parameters
     ----------
@@ -819,8 +850,9 @@ def dose_response(
     Notes
     -----
     Researchers must justify exchangeability, positivity, consistency, and a correct outcome
-    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
-    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    model; Bambi cannot check these causal assumptions. A statistical contrast alone does not
+    identify a causal effect. Posterior uncertainty is conditional on the fixed reference
+    population in ``data``. No predictive noise, posterior resampling, or
     new-group sampling is added.
     """
     return _effect(
@@ -862,6 +894,8 @@ def standardized_means(
 ):
     """Estimate outcome means standardized over an empirical population.
 
+    This wrapper is built on :mod:`bambi.interpret` predictions and averaging.
+
     Parameters
     ----------
     model : bambi.Model
@@ -900,8 +934,9 @@ def standardized_means(
     Notes
     -----
     Researchers must justify exchangeability, positivity, consistency, and a correct outcome
-    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
-    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    model; Bambi cannot check these causal assumptions. A statistical contrast alone does not
+    identify a causal effect. Posterior uncertainty is conditional on the fixed reference
+    population in ``data``. No predictive noise, posterior resampling, or
     new-group sampling is added.
     """
     return _effect(

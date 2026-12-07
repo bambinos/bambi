@@ -74,7 +74,15 @@ def attach_prediction(monkeypatch, model, mean_function, *, parameters=None, cor
                 continue
             array = np.broadcast_to(value, (2, 3, len(data))).copy()
             ds[parameter_name(model, name)] = (("chain", "draw", "__obs__"), array)
-        result = xr.DataTree.from_dict({"predictions": ds})
+        result = xr.DataTree.from_dict(
+            {
+                "predictions": ds,
+                "data": xr.Dataset(
+                    {column: ("__obs__", data[column].to_numpy()) for column in data.columns},
+                    coords={"__obs__": np.arange(len(data))},
+                ),
+            }
+        )
         return corrupt(result) if corrupt is not None else result
 
     monkeypatch.setattr(model, "predict", predict)
@@ -247,6 +255,24 @@ def test_population_effects_are_paired_draws(monkeypatch, reference, estimand, m
     assert result.metadata["uncertainty"] == "conditional_on_fixed_reference_population"
 
 
+def test_ate_matches_interpret_comparisons_on_model_data(monkeypatch, reference):
+    model, idata, _ = linear_case(monkeypatch, reference)
+    causal_result = ate(model, idata, "t", values=[0, 1])
+    interpret_result = bmb.interpret.comparisons(
+        model,
+        idata,
+        contrast={"t": [0, 1]},
+        data=model.data,
+        average_by="all",
+    )
+
+    causal_draws = causal_result.draws["effects"]["estimate"].isel(__obs__=0, drop=True)
+    interpret_draws = interpret_result.draws["estimates"]["estimate"].isel(
+        comparison=0, __obs__=0, drop=True
+    )
+    xr.testing.assert_allclose(causal_draws, interpret_draws)
+
+
 def test_weighted_reference_and_membership_weights_renormalize(monkeypatch, reference):
     model, idata, _ = linear_case(monkeypatch, reference)
     weights = [3, 3, 1, 1]
@@ -361,6 +387,33 @@ def test_binary_marginal_scales_are_not_unit_ratio_averages(
         assert not np.isclose(expected, np.mean([20 / 11, 10 / 9]))
     if comparison == "odds_ratio":
         assert not np.isclose(expected, 2)
+
+
+def test_risk_ratio_is_ratio_of_standardized_risks(monkeypatch, reference):
+    model, idata, frame = binary_case(monkeypatch, reference)
+    causal_result = ate(
+        model,
+        idata,
+        "t",
+        data=frame,
+        values=[0, 1],
+        comparison="risk_ratio",
+        event=1,
+    )
+    unit_ratio_result = bmb.interpret.comparisons(
+        model,
+        idata,
+        contrast={"t": [0, 1]},
+        data=frame,
+        average_by="all",
+        comparison="ratio",
+    )
+
+    marginal = causal_result.draws["effects"]["estimate"].isel(__obs__=0, drop=True)
+    average_unit_ratio = unit_ratio_result.draws["estimates"]["estimate"].isel(
+        comparison=0, __obs__=0, drop=True
+    )
+    assert not np.allclose(marginal, average_unit_ratio)
 
 
 @pytest.mark.parametrize(

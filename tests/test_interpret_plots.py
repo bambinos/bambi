@@ -3,6 +3,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
@@ -456,6 +457,78 @@ class TestPredictions:
             observed = row[["estimate", "lower_5.0%", "upper_95.0%"]].astype(float)
             np.testing.assert_allclose(observed, expected)
 
+    def test_empirical_data_weights_and_estimate_draws(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+        data = model.data.iloc[:6].copy()
+        weights = np.arange(1, 7)
+
+        unit = predictions(model, idata, data=data)
+        result = predictions(model, idata, data=data, average_by="all", weights=weights)
+
+        assert len(unit.summary) == len(data)
+        expected = (
+            unit.draws["estimates"]["estimate"]
+            .weighted(xr.DataArray(weights, dims="__obs__"))
+            .mean("__obs__")
+        )
+        observed = result.draws["estimates"]["estimate"].isel(__obs__=0, drop=True)
+        xr.testing.assert_allclose(observed, expected)
+        np.testing.assert_allclose(result.summary["estimate"], expected.mean(("chain", "draw")))
+
+    @pytest.mark.parametrize(
+        "function, kwargs",
+        [
+            (predictions, {}),
+            (comparisons, {"contrast": {"hp": [100, 150]}}),
+        ],
+    )
+    def test_weights_reject_conditional_grid(self, mtcars_fixture, function, kwargs):
+        model, idata = mtcars_fixture
+
+        with pytest.raises(
+            ValueError, match=r"weights can only be used when conditional is None\."
+        ):
+            function(
+                model,
+                idata,
+                conditional={"am": [0, 1]},
+                average_by="all",
+                weights=np.ones(len(model.data)),
+                **kwargs,
+            )
+
+    def test_new_defaults_leave_predictions_unchanged(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+        default = predictions(model, idata)
+        explicit = predictions(
+            model,
+            idata,
+            data=model.data,
+            weights=None,
+            include_group_specific=True,
+        )
+
+        pd.testing.assert_frame_equal(default.summary, explicit.summary)
+        xr.testing.assert_allclose(
+            default.draws["predictions"].ds, explicit.draws["predictions"].ds
+        )
+
+    def test_data_validation_and_weight_validation(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+        with pytest.raises(ValueError, match="missing model covariates"):
+            predictions(model, idata, data=model.data.drop(columns="hp"))
+        with pytest.raises(ValueError, match="conditional is None"):
+            predictions(model, idata, conditional="hp", data=model.data)
+        with pytest.raises(ValueError, match="weights require average_by"):
+            predictions(model, idata, weights=np.ones(len(model.data)))
+        with pytest.raises(ValueError, match="positive total weight"):
+            predictions(
+                model,
+                idata,
+                average_by="all",
+                weights=np.zeros(len(model.data)),
+            )
+
     @pytest.mark.parametrize("target", ["mean", "mpg"])
     def test_fig_kwargs(self, mtcars_fixture, target):
         model, idata = mtcars_fixture
@@ -749,6 +822,26 @@ class TestComparisons:
             expected = summarize_draws(diff.isel(__obs__=np.flatnonzero(mask)).mean("__obs__"), 0.9)
             observed = row[["estimate", "lower_5.0%", "upper_95.0%"]].astype(float)
             np.testing.assert_allclose(observed, expected)
+
+    def test_empirical_data_weights_and_estimate_draws(self, mtcars_fixture):
+        model, idata = mtcars_fixture
+        data = model.data.iloc[:8].copy()
+        weights = np.arange(1, 9)
+        result = comparisons(
+            model,
+            idata,
+            {"am": [0, 1]},
+            data=data,
+            average_by="all",
+            weights=weights,
+        )
+
+        estimates = result.draws["estimates"]["estimate"]
+        assert estimates.sizes["comparison"] == 1
+        assert estimates.sizes["__obs__"] == 1
+        np.testing.assert_allclose(
+            result.summary["estimate"], estimates.mean(("chain", "draw")).values.ravel()
+        )
 
     @pytest.mark.parametrize("comparison", ["ratio", "lift"])
     def test_comparison_types(self, mtcars_fixture, comparison):
