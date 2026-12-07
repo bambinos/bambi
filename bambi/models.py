@@ -1268,7 +1268,7 @@ class Model:
             `<response>_time` and `<response>_cause`. Existing output groups are
             overwritten. For a transformed univariate response, `<response>` is the first
             argument of the transformation; for example, predictions from `censored(y, status)`
-            are named `y`. A `counts(y1, y2)` response is named `y1_y2`.
+            are named `y`. A `c(y1, y2)` or `counts(y1, y2)` response is named `y1_y2`.
         include_group_specific : bool, optional
             Determines if predictions incorporate group-specific effects. If `False`, predictions
             are made with common effects only (i.e. group specific are set to zero). Defaults to
