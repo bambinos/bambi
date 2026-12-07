@@ -105,6 +105,16 @@ reference:
         - interpret.contrast
         - interpret.predictions
         - interpret.slopes
+    - title: Causal inference
+      desc: Estimate treatment effects and dose-response curves for a chosen population
+      contents:
+        - causal.ate
+        - causal.att
+        - causal.atu
+        - causal.dose_response
+        - causal.standardized_means
+        - causal.plot_effects
+        - causal.CausalResult
     - title: Data
       contents:
         - clear_data_home
