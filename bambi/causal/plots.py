@@ -12,7 +12,7 @@ def plot_effects(result, *, main, group=None, panel=None, fig_kwargs=None):
     Parameters
     ----------
     result : CausalResult
-        Output of :func:`g_computation`.
+        Output of a causal estimand function such as :func:`ate`.
     main : str
         Summary column used for the horizontal axis.
     group, panel : str, optional

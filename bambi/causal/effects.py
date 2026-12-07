@@ -196,7 +196,7 @@ def _effect_rows(standardized, values, estimand, comparison, reference_value, gr
     return effects.transpose("chain", "draw", "__obs__"), rows
 
 
-def g_computation(
+def _g_computation(
     model,
     idata,
     *,
@@ -232,7 +232,7 @@ def g_computation(
     adjustment_set : sequence of str
         All other model covariates, including grouping factors. This declaration
         is checked for consistency, not for causal identification.
-    temporal_order : sequence of str
+    temporal_order : sequence of str or None
         Adjustment variables, treatment, and outcome in that order. Every variable
         must occur once, with outcome last.
     estimand : str
@@ -329,7 +329,7 @@ def g_computation(
         "treatment": treatment,
         "outcome": outcome,
         "adjustment_set": list(adjustment_set),
-        "temporal_order": list(temporal_order),
+        "temporal_order": None if temporal_order is None else list(temporal_order),
         "family": family,
         "event": chosen,
         "success_event": (
@@ -362,3 +362,563 @@ def g_computation(
         "assumptions": ["exchangeability", "positivity", "consistency", "correct outcome model"],
     }
     return CausalResult(summary, draws, metadata)
+
+
+def _defaults(model, treatment, data, values, outcome, adjustment_set):
+    """Resolve values that can be read unambiguously from a fitted model."""
+    if treatment not in model.get_covariates():
+        raise ValueError("treatment must be a model covariate.")
+    data = model.data if data is None else data
+    outcome = model.response_term.name if outcome is None else outcome
+    adjustment_set = (
+        [name for name in model.get_covariates() if name != treatment]
+        if adjustment_set is None
+        else adjustment_set
+    )
+    if values is None:
+        treatment_data = model.data[treatment]
+        observed = list(pd.unique(treatment_data.dropna()))
+        if len(observed) != 2:
+            raise ValueError(
+                "values must be provided unless the treatment has exactly two observed levels."
+            )
+        if isinstance(treatment_data.dtype, pd.CategoricalDtype):
+            values = [value for value in treatment_data.cat.categories if value in observed]
+        else:
+            try:
+                values = sorted(observed)
+            except TypeError:
+                values = sorted(observed, key=lambda value: (type(value).__name__, str(value)))
+    return data, values, outcome, adjustment_set
+
+
+def _effect(
+    model,
+    idata,
+    treatment,
+    estimand,
+    *,
+    data,
+    values,
+    comparison,
+    outcome,
+    adjustment_set,
+    temporal_order,
+    weights,
+    membership,
+    event,
+    include_group_specific,
+    prob,
+    use_hdi,
+    conditional=None,
+    by=None,
+    reference_value=None,
+):
+    data, values, outcome, adjustment_set = _defaults(
+        model, treatment, data, values, outcome, adjustment_set
+    )
+    return _g_computation(
+        model,
+        idata,
+        treatment=treatment,
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        estimand=estimand,
+        reference_population=data,
+        values=values,
+        comparison=comparison,
+        conditional=conditional,
+        average_by=by,
+        weights=weights,
+        membership=membership,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+        reference_value=reference_value,
+    )
+
+
+def ate(
+    model,
+    idata,
+    treatment,
+    *,
+    data=None,
+    values=None,
+    conditional=None,
+    by=None,
+    comparison="difference",
+    outcome=None,
+    adjustment_set=None,
+    temporal_order=None,
+    weights=None,
+    event=None,
+    include_group_specific=True,
+    prob=None,
+    use_hdi=True,
+):
+    """Estimate an average, conditional, or group average treatment effect.
+
+    Parameters
+    ----------
+    model : bambi.Model
+        Fitted model with an untransformed response.
+    idata : xarray.DataTree
+        Posterior samples from the fitted model.
+    treatment : str
+        Name of the treatment covariate.
+    data : pandas.DataFrame, optional
+        Population to average over. Defaults to the model data.
+    values : sequence, optional
+        Reference and comparison interventions. Inferred only when the treatment has exactly
+        two observed levels in the model data, with the reference first.
+    conditional : dict, optional
+        Strata defined by observed original reference values. Other covariates retain their own
+        distribution.
+    by : str or sequence of str, optional
+        Original reference columns defining group average treatment effects.
+    comparison : str, optional
+        ``difference``, ``risk_ratio``, or ``odds_ratio``. Ratios compare standardized
+        Bernoulli risks or odds, not average individual ratios.
+    outcome : str, optional
+        Untransformed response name. Defaults to the model response.
+    adjustment_set : sequence of str, optional
+        Model covariates other than treatment. Defaults to all such covariates.
+    temporal_order : sequence of str, optional
+        Explicit adjustment, treatment, and outcome ordering.
+    weights : array-like, optional
+        Nonnegative positional population weights, normalized within each selected population.
+    event : object, optional
+        Bernoulli event label. Defaults to the modeled success event.
+    include_group_specific : bool, optional
+        Include fitted group effects. False sets them to zero; it does not marginalize over
+        their population distribution. New groups are not sampled.
+    prob : float or sequence of float, optional
+        Credible interval probabilities, defaulting to 0.94.
+    use_hdi : bool, optional
+        Use highest-density rather than equal-tailed intervals.
+
+    Returns
+    -------
+    CausalResult
+        Summaries, paired posterior draws, and provenance.
+
+    Notes
+    -----
+    Researchers must justify exchangeability, positivity, consistency, and a correct outcome
+    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
+    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    new-group sampling is added.
+    """
+    if conditional is not None and by is not None:
+        raise ValueError("conditional and by cannot be used together.")
+    estimand = "cate" if conditional is not None else "gate" if by is not None else "ate"
+    return _effect(
+        model,
+        idata,
+        treatment,
+        estimand,
+        data=data,
+        values=values,
+        comparison=comparison,
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        weights=weights,
+        membership=None,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+        conditional=conditional,
+        by=by,
+    )
+
+
+def _target_effect(
+    estimand,
+    model,
+    idata,
+    treatment,
+    *,
+    data,
+    values,
+    membership,
+    comparison,
+    outcome,
+    adjustment_set,
+    temporal_order,
+    weights,
+    event,
+    include_group_specific,
+    prob,
+    use_hdi,
+):
+    return _effect(
+        model,
+        idata,
+        treatment,
+        estimand,
+        data=data,
+        values=values,
+        comparison=comparison,
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        weights=weights,
+        membership=membership,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+    )
+
+
+def att(
+    model,
+    idata,
+    treatment,
+    *,
+    data=None,
+    values=None,
+    membership=None,
+    comparison="difference",
+    outcome=None,
+    adjustment_set=None,
+    temporal_order=None,
+    weights=None,
+    event=None,
+    include_group_specific=True,
+    prob=None,
+    use_hdi=True,
+):
+    """Estimate the average treatment effect among treated units.
+
+    Parameters
+    ----------
+    model : bambi.Model
+        Fitted model with an untransformed response.
+    idata : xarray.DataTree
+        Posterior samples from the fitted model.
+    treatment : str
+        Name of the treatment covariate.
+    data : pandas.DataFrame, optional
+        Population to average over. Defaults to the model data.
+    values : sequence, optional
+        Reference and comparison interventions. Inferred only when the treatment has exactly
+        two observed levels in the model data, with the reference first.
+    membership : array-like of bool, optional
+        Membership determined before interventions. For a binary treatment it may only subset
+        the originally treated cohort; for a nonbinary treatment it must define the target
+        population.
+    comparison : str, optional
+        ``difference``, ``risk_ratio``, or ``odds_ratio``. Ratios compare standardized
+        Bernoulli risks or odds, not average individual ratios.
+    outcome : str, optional
+        Untransformed response name. Defaults to the model response.
+    adjustment_set : sequence of str, optional
+        Model covariates other than treatment. Defaults to all such covariates.
+    temporal_order : sequence of str, optional
+        Explicit adjustment, treatment, and outcome ordering.
+    weights : array-like, optional
+        Nonnegative positional population weights, normalized within the selected population.
+    event : object, optional
+        Bernoulli event label. Defaults to the modeled success event.
+    include_group_specific : bool, optional
+        Include fitted group effects. False sets them to zero; it does not marginalize over
+        their population distribution. New groups are not sampled.
+    prob : float or sequence of float, optional
+        Credible interval probabilities, defaulting to 0.94.
+    use_hdi : bool, optional
+        Use highest-density rather than equal-tailed intervals.
+
+    Returns
+    -------
+    CausalResult
+        Summaries, paired posterior draws, and provenance.
+
+    Notes
+    -----
+    Researchers must justify exchangeability, positivity, consistency, and a correct outcome
+    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
+    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    new-group sampling is added.
+    """
+    return _target_effect(
+        "att",
+        model,
+        idata,
+        treatment,
+        data=data,
+        values=values,
+        membership=membership,
+        comparison=comparison,
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        weights=weights,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+    )
+
+
+def atu(
+    model,
+    idata,
+    treatment,
+    *,
+    data=None,
+    values=None,
+    membership=None,
+    comparison="difference",
+    outcome=None,
+    adjustment_set=None,
+    temporal_order=None,
+    weights=None,
+    event=None,
+    include_group_specific=True,
+    prob=None,
+    use_hdi=True,
+):
+    """Estimate the average treatment effect among untreated units.
+
+    Parameters
+    ----------
+    model : bambi.Model
+        Fitted model with an untransformed response.
+    idata : xarray.DataTree
+        Posterior samples from the fitted model.
+    treatment : str
+        Name of the treatment covariate.
+    data : pandas.DataFrame, optional
+        Population to average over. Defaults to the model data.
+    values : sequence, optional
+        Reference and comparison interventions. Inferred only when the treatment has exactly
+        two observed levels in the model data, with the reference first.
+    membership : array-like of bool, optional
+        Membership determined before interventions. For a binary treatment it may only subset
+        the originally untreated cohort; for a nonbinary treatment it must define the target
+        population.
+    comparison : str, optional
+        ``difference``, ``risk_ratio``, or ``odds_ratio``. Ratios compare standardized
+        Bernoulli risks or odds, not average individual ratios.
+    outcome : str, optional
+        Untransformed response name. Defaults to the model response.
+    adjustment_set : sequence of str, optional
+        Model covariates other than treatment. Defaults to all such covariates.
+    temporal_order : sequence of str, optional
+        Explicit adjustment, treatment, and outcome ordering.
+    weights : array-like, optional
+        Nonnegative positional population weights, normalized within the selected population.
+    event : object, optional
+        Bernoulli event label. Defaults to the modeled success event.
+    include_group_specific : bool, optional
+        Include fitted group effects. False sets them to zero; it does not marginalize over
+        their population distribution. New groups are not sampled.
+    prob : float or sequence of float, optional
+        Credible interval probabilities, defaulting to 0.94.
+    use_hdi : bool, optional
+        Use highest-density rather than equal-tailed intervals.
+
+    Returns
+    -------
+    CausalResult
+        Summaries, paired posterior draws, and provenance.
+
+    Notes
+    -----
+    Researchers must justify exchangeability, positivity, consistency, and a correct outcome
+    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
+    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    new-group sampling is added.
+    """
+    return _target_effect(
+        "atu",
+        model,
+        idata,
+        treatment,
+        data=data,
+        values=values,
+        membership=membership,
+        comparison=comparison,
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        weights=weights,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+    )
+
+
+def dose_response(
+    model,
+    idata,
+    treatment,
+    *,
+    values,
+    data=None,
+    reference_value=None,
+    comparison="difference",
+    outcome=None,
+    adjustment_set=None,
+    temporal_order=None,
+    weights=None,
+    event=None,
+    include_group_specific=True,
+    prob=None,
+    use_hdi=True,
+):
+    """Estimate standardized means or contrasts across numeric treatment values.
+
+    Parameters
+    ----------
+    model : bambi.Model
+        Fitted model with an untransformed response.
+    idata : xarray.DataTree
+        Posterior samples from the fitted model.
+    treatment : str
+        Name of a numeric treatment covariate.
+    values : sequence
+        Numeric intervention values.
+    data : pandas.DataFrame, optional
+        Population to average over. Defaults to the model data.
+    reference_value : float, optional
+        Value used as the reference for paired contrasts.
+    comparison : str, optional
+        ``difference``, ``risk_ratio``, or ``odds_ratio``. Ratios compare standardized
+        Bernoulli risks or odds, not average individual ratios.
+    outcome : str, optional
+        Untransformed response name. Defaults to the model response.
+    adjustment_set : sequence of str, optional
+        Model covariates other than treatment. Defaults to all such covariates.
+    temporal_order : sequence of str, optional
+        Explicit adjustment, treatment, and outcome ordering.
+    weights : array-like, optional
+        Nonnegative positional population weights, normalized within the selected population.
+    event : object, optional
+        Bernoulli event label. Defaults to the modeled success event.
+    include_group_specific : bool, optional
+        Include fitted group effects. False sets them to zero; it does not marginalize over
+        their population distribution. New groups are not sampled.
+    prob : float or sequence of float, optional
+        Credible interval probabilities, defaulting to 0.94.
+    use_hdi : bool, optional
+        Use highest-density rather than equal-tailed intervals.
+
+    Returns
+    -------
+    CausalResult
+        Summaries, paired posterior draws, and provenance.
+
+    Notes
+    -----
+    Researchers must justify exchangeability, positivity, consistency, and a correct outcome
+    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
+    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    new-group sampling is added.
+    """
+    return _effect(
+        model,
+        idata,
+        treatment,
+        "dose_response",
+        data=data,
+        values=values,
+        comparison=comparison,
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        weights=weights,
+        membership=None,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+        reference_value=reference_value,
+    )
+
+
+def standardized_means(
+    model,
+    idata,
+    treatment,
+    *,
+    values=None,
+    data=None,
+    outcome=None,
+    adjustment_set=None,
+    temporal_order=None,
+    weights=None,
+    event=None,
+    include_group_specific=True,
+    prob=None,
+    use_hdi=True,
+):
+    """Estimate outcome means standardized over an empirical population.
+
+    Parameters
+    ----------
+    model : bambi.Model
+        Fitted model with an untransformed response.
+    idata : xarray.DataTree
+        Posterior samples from the fitted model.
+    treatment : str
+        Name of the treatment covariate.
+    values : sequence, optional
+        Intervention values. Inferred for a binary treatment.
+    data : pandas.DataFrame, optional
+        Population to average over. Defaults to the model data.
+    outcome : str, optional
+        Untransformed response name. Defaults to the model response.
+    adjustment_set : sequence of str, optional
+        Model covariates other than treatment. Defaults to all such covariates.
+    temporal_order : sequence of str, optional
+        Explicit adjustment, treatment, and outcome ordering.
+    weights : array-like, optional
+        Nonnegative positional population weights, normalized within the selected population.
+    event : object, optional
+        Bernoulli event label. Defaults to the modeled success event.
+    include_group_specific : bool, optional
+        Include fitted group effects. False sets them to zero; it does not marginalize over
+        their population distribution. New groups are not sampled.
+    prob : float or sequence of float, optional
+        Credible interval probabilities, defaulting to 0.94.
+    use_hdi : bool, optional
+        Use highest-density rather than equal-tailed intervals.
+
+    Returns
+    -------
+    CausalResult
+        Summaries, paired posterior draws, and provenance.
+
+    Notes
+    -----
+    Researchers must justify exchangeability, positivity, consistency, and a correct outcome
+    model; Bambi cannot check these causal assumptions. Posterior uncertainty is conditional on
+    the fixed reference population in ``data``. No predictive noise, posterior resampling, or
+    new-group sampling is added.
+    """
+    return _effect(
+        model,
+        idata,
+        treatment,
+        "standardized_mean",
+        data=data,
+        values=values,
+        comparison="difference",
+        outcome=outcome,
+        adjustment_set=adjustment_set,
+        temporal_order=temporal_order,
+        weights=weights,
+        membership=None,
+        event=event,
+        include_group_specific=include_group_specific,
+        prob=prob,
+        use_hdi=use_hdi,
+    )

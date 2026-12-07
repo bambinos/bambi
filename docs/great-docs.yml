@@ -105,7 +105,11 @@ reference:
     - title: Causal inference
       desc: Standardized outcomes and causal effects under explicit assumptions
       contents:
-        - causal.g_computation
+        - causal.ate
+        - causal.att
+        - causal.atu
+        - causal.dose_response
+        - causal.standardized_means
         - causal.plot_effects
         - causal.CausalResult
     - title: Data

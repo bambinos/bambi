@@ -72,16 +72,17 @@ def validate_design(model, treatment, outcome, adjustment_set, temporal_order):
     if set(adjustment) != expected:
         missing, extra = sorted(expected - set(adjustment)), sorted(set(adjustment) - expected)
         raise ValueError(f"adjustment_set mismatch: missing={missing}, extra={extra}.")
-    order = list(temporal_order)
-    required = expected | {treatment, outcome}
-    if len(order) != len(required) or set(order) != required or order[-1] != outcome:
-        raise ValueError(
-            "temporal_order must list every adjustment, treatment and outcome once, "
-            "with outcome last."
-        )
-    post = [key for key in adjustment if order.index(key) > order.index(treatment)]
-    if post:
-        raise ValueError(f"Adjustment variables occur after treatment: {post}.")
+    if temporal_order is not None:
+        order = list(temporal_order)
+        required = expected | {treatment, outcome}
+        if len(order) != len(required) or set(order) != required or order[-1] != outcome:
+            raise ValueError(
+                "temporal_order must list every adjustment, treatment and outcome once, "
+                "with outcome last."
+            )
+        post = [key for key in adjustment if order.index(key) > order.index(treatment)]
+        if post:
+            raise ValueError(f"Adjustment variables occur after treatment: {post}.")
     return covariates
 
 

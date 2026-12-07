@@ -12,7 +12,16 @@ import pytest
 import xarray as xr
 
 import bambi as bmb
-from bambi.causal import CausalResult, g_computation, plot_effects
+from bambi.causal import (
+    CausalResult,
+    ate,
+    att,
+    atu,
+    dose_response,
+    plot_effects,
+    standardized_means,
+)
+from bambi.causal.effects import _g_computation
 from bambi.causal.validate import interventions
 
 matplotlib.use("Agg")
@@ -85,11 +94,26 @@ def compute(model, idata, reference, **kwargs):
         adjustment_set=["z"],
         temporal_order=["z", "t", "y"],
         estimand="ate",
-        reference_population=reference,
+        data=reference,
         values=[0, 1],
     )
     arguments.update(kwargs)
-    return g_computation(model, idata, **arguments)
+    estimand = arguments.pop("estimand")
+    treatment = arguments.pop("treatment")
+    if "average_by" in arguments:
+        arguments["by"] = arguments.pop("average_by")
+    functions = {
+        "ate": ate,
+        "att": att,
+        "atu": atu,
+        "cate": ate,
+        "gate": ate,
+        "dose_response": dose_response,
+        "standardized_mean": standardized_means,
+    }
+    if estimand not in functions:
+        raise ValueError("Unsupported estimand.")
+    return functions[estimand](model, idata, treatment, **arguments)
 
 
 def effects(result):
@@ -112,6 +136,103 @@ def linear_case(monkeypatch, reference, theta=None):
     idata = posterior(theta)
     calls = attach_prediction(monkeypatch, model, linear_mean)
     return model, idata, calls
+
+
+# Issue #1055 (review of PR #1097): one public function per estimand, with defaults
+# read from the fitted model.
+@pytest.mark.parametrize(
+    "function,estimand,public_kwargs,private_kwargs",
+    [
+        (ate, "ate", {}, {}),
+        (ate, "cate", {"conditional": {"z": [0, 1]}}, {"conditional": {"z": [0, 1]}}),
+        (ate, "gate", {"by": "z"}, {"average_by": "z"}),
+        (att, "att", {}, {}),
+        (atu, "atu", {}, {}),
+        (dose_response, "dose_response", {}, {"values": [0, 1, 3]}),
+        (
+            standardized_means,
+            "standardized_mean",
+            {},
+            {"values": [0, 1]},
+        ),
+    ],
+)
+def test_public_wrappers_match_shared_implementation(
+    monkeypatch, reference, function, estimand, public_kwargs, private_kwargs
+):
+    model, idata, _ = linear_case(monkeypatch, reference)
+    values = private_kwargs.get("values", [0, 1])
+    private_kwargs = {key: value for key, value in private_kwargs.items() if key != "values"}
+    public = function(
+        model,
+        idata,
+        "t",
+        data=reference,
+        values=values,
+        outcome="y",
+        adjustment_set=["z"],
+        temporal_order=["z", "t", "y"],
+        **public_kwargs,
+    )
+    private = _g_computation(
+        model,
+        idata,
+        treatment="t",
+        outcome="y",
+        adjustment_set=["z"],
+        temporal_order=["z", "t", "y"],
+        estimand=estimand,
+        reference_population=reference,
+        values=values,
+        **private_kwargs,
+    )
+    for node in ("effects", "standardized"):
+        xr.testing.assert_identical(public.draws[node].ds, private.draws[node].ds)
+    pd.testing.assert_frame_equal(public.summary, private.summary)
+    assert public.metadata == private.metadata
+
+
+def test_model_defaults_match_explicit_arguments(monkeypatch, reference):
+    model, idata, _ = linear_case(monkeypatch, reference)
+    default = ate(model, idata, "t")
+    explicit = ate(
+        model,
+        idata,
+        "t",
+        data=model.data,
+        values=[0, 1],
+        outcome="y",
+        adjustment_set=["z"],
+        temporal_order=None,
+    )
+    for node in ("effects", "standardized"):
+        xr.testing.assert_identical(default.draws[node].ds, explicit.draws[node].ds)
+    pd.testing.assert_frame_equal(default.summary, explicit.summary)
+    assert default.metadata == explicit.metadata
+    assert default.metadata["temporal_order"] is None
+
+
+def test_nonbinary_treatment_requires_values(monkeypatch, reference):
+    frame = reference.assign(t=[0.0, 0.5, 1.0, 2.0])
+    model, idata, _ = linear_case(monkeypatch, frame)
+    with pytest.raises(ValueError, match="exactly two observed levels"):
+        ate(model, idata, "t")
+
+
+def test_wrapper_specific_validation(monkeypatch, reference):
+    model, idata, _ = linear_case(monkeypatch, reference)
+    with pytest.raises(TypeError, match="membership"):
+        ate(model, idata, "t", membership=[True] * len(reference))
+    with pytest.raises(TypeError, match="conditional"):
+        att(model, idata, "t", conditional={"z": [0]})
+    with pytest.raises(ValueError, match="cannot be used together"):
+        ate(model, idata, "t", conditional={"z": [0]}, by="z")
+
+    categorical = reference.assign(t=pd.Categorical(["a", "b", "a", "b"]))
+    categorical_model = bmb.Model("y ~ t + z", categorical)
+    attach_prediction(monkeypatch, categorical_model, lambda data, theta: theta * 0 + 1)
+    with pytest.raises(ValueError, match="numeric noncategorical"):
+        dose_response(categorical_model, idata, "t", values=[0, 1])
 
 
 @pytest.mark.parametrize("estimand,multiplier", [("ate", 2.5), ("att", 4), ("atu", 1)])
@@ -348,10 +469,7 @@ def test_nonbinary_membership_must_be_explicit(monkeypatch, reference, estimand)
         {"temporal_order": ["t", "z", "y"]},
         {"temporal_order": ["z", "t", "t", "y"]},
         {"temporal_order": ["z", "y", "t"]},
-        {"conditional": {"z": [0]}},
-        {"average_by": "z"},
-        {"estimand": "cate"},
-        {"estimand": "gate"},
+        {"conditional": {"z": [0]}, "average_by": "z"},
         {"estimand": "ate", "values": [0]},
         {"estimand": "ate", "values": [0, 1, 2]},
         {"estimand": "dose_response", "values": [0, 0]},
@@ -452,12 +570,41 @@ def test_unknown_group_specific_factor_combinations_raise(
         values=[0, 1],
     )
     with pytest.raises(ValueError, match="Unknown categorical levels in reference_population"):
-        g_computation(model, posterior(), **arguments)
+        ate(
+            model,
+            posterior(),
+            "t",
+            data=arguments["reference_population"],
+            values=arguments["values"],
+            outcome=arguments["outcome"],
+            adjustment_set=arguments["adjustment_set"],
+            temporal_order=arguments["temporal_order"],
+        )
     if unknown_level:
         with pytest.raises(ValueError, match="Unknown categorical levels in reference_population"):
-            g_computation(model, posterior(), include_group_specific=False, **arguments)
+            ate(
+                model,
+                posterior(),
+                "t",
+                data=arguments["reference_population"],
+                values=arguments["values"],
+                outcome=arguments["outcome"],
+                adjustment_set=arguments["adjustment_set"],
+                temporal_order=arguments["temporal_order"],
+                include_group_specific=False,
+            )
     else:
-        g_computation(model, posterior(), include_group_specific=False, **arguments)
+        ate(
+            model,
+            posterior(),
+            "t",
+            data=arguments["reference_population"],
+            values=arguments["values"],
+            outcome=arguments["outcome"],
+            adjustment_set=arguments["adjustment_set"],
+            temporal_order=arguments["temporal_order"],
+            include_group_specific=False,
+        )
 
 
 def test_unknown_groups_in_auxiliary_parameter_formula_raise(monkeypatch):
@@ -474,15 +621,14 @@ def test_unknown_groups_in_auxiliary_parameter_formula_raise(monkeypatch):
         monkeypatch, model, lambda data, theta: theta * 0 + 1, parameters={"sigma": 1}
     )
     with pytest.raises(ValueError, match="a:b"):
-        g_computation(
+        ate(
             model,
             posterior(),
-            treatment="t",
+            "t",
             outcome="y",
             adjustment_set=["a", "b"],
             temporal_order=["a", "b", "t", "y"],
-            estimand="ate",
-            reference_population=frame.assign(a="q", b="v"),
+            data=frame.assign(a="q", b="v"),
             values=[0, 1],
         )
 
