@@ -7,7 +7,7 @@ from formulae.terms.call_utils import CallVarsExtractor
 from formulae.utils import flatten_list
 
 from bambi.terms.base import BaseTerm
-from bambi.terms.utils import is_response_of_kind
+from bambi.terms.utils import is_call_of_kind, is_response_of_kind
 
 
 class ResponseTerm(BaseTerm):
@@ -83,16 +83,18 @@ class ResponseTerm(BaseTerm):
     def name(self):
         """Name used for the response random variable.
 
-        Formulae names a call by its complete expression (for example,
-        ``censored(y, status)``). For a univariate response transformation,
-        the first argument is the observed response variable. A counts
-        response instead uses all its count variables, joined with underscores.
+        Formulae names a call by its complete expression (for example, `censored(y, status)`).
+        The response name usually comes from the first argument.
+        For `c()` and `counts()` calls with column names as positional arguments,
+        the name joins those columns with underscores.
         """
         if len(self.components) == 1:
             component = self.components[0]
             if hasattr(component, "call") and component.call.args:
-                if self.is_counts:
-                    return "_".join(argument.name for argument in component.call.args)
+                if self.is_counts or is_call_of_kind(component, "concatenate"):
+                    names = [getattr(argument, "name", None) for argument in component.call.args]
+                    if all(names):
+                        return "_".join(names)
                 response = component.call.args[0]
                 response_name = getattr(response, "name", None)
                 if response_name:

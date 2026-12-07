@@ -225,6 +225,21 @@ def test_weighted_response(response_data):
     """).strip("\n")
 
 
+def test_concatenated_response(response_data):
+    """Join all column names in the label of a concatenated response."""
+    # Use three columns to check that the label includes every argument.
+    formula = "c(y2, y1, y)"
+    design = design_matrices(
+        f"{formula} ~ 1", response_data, extra_namespace=transformations_namespace
+    )
+
+    term = ResponseTerm(design.response)
+
+    assert term.name == term.label == "y2_y1_y"
+    assert term.full_name == formula
+    assert term.shape == (3, 3)
+
+
 def test_counts_response(response_data):
     """Test multivariate count responses retain their component counts."""
     design = design_matrices(

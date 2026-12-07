@@ -209,7 +209,7 @@ def test_numeric_vector_summary_keeps_response_components(vector_counts, mock_py
         priors={"rate": 0.3},
         center_predictors=False,
     )
-    model.set_alias({"mu": {"mu": "mean"}, "c1": "outcome"})
+    model.set_alias({"mu": {"mu": "mean"}, "c1_c2": "outcome"})
     idata = model.fit(draws=4, chains=1, random_seed=42)
     idata.posterior["z"].values[...] = [-0.15, 0.2]
 
@@ -217,6 +217,6 @@ def test_numeric_vector_summary_keeps_response_components(vector_counts, mock_py
         model, idata, conditional={"x": [-0.2, 0.3], "z": [0.1]}, prob=None
     ).summary
 
-    means = summary.pivot(index="x", columns="c1_dim", values="estimate")
+    means = summary.pivot(index="x", columns="c1_c2_dim", values="estimate")
     assert means.columns.tolist() == [0, 1]
     np.testing.assert_allclose(means, [[-0.075, -0.04], [0.075, 0.11]])

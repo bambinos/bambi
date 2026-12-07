@@ -470,6 +470,10 @@ def c(*args):
     return np.column_stack(args)
 
 
+# Response labels join these column names, the same way `counts` does.
+c.__metadata__ = {"kind": "concatenate"}
+
+
 def counts(*args, n=None):
     """Construct an array of counts for a multinomial response.
 
