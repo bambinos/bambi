@@ -51,9 +51,20 @@ class Prior:
         self.args.update(kwargs_)
 
     def __eq__(self, other):
+        if self is other:
+            return True
         if not isinstance(other, type(self)):
             return False
-        return self.__dict__ == other.__dict__
+
+        attributes = vars(self).copy()
+        other_attributes = vars(other).copy()
+        args = attributes.pop("args")
+        other_args = other_attributes.pop("args")
+        return (
+            attributes == other_attributes
+            and args.keys() == other_args.keys()
+            and all(_args_equal(value, other_args[name]) for name, value in args.items())
+        )
 
     def dist_repr(self, width=96):
         """Format the distribution within the available width.
@@ -128,6 +139,26 @@ class Prior:
             args.append(f"{name}={argument}")
 
         return f"{type(self).__name__}({', '.join(args)})"
+
+
+def _args_equal(value, other):
+    if value is other:
+        return True
+    if isinstance(value, np.ndarray) or isinstance(other, np.ndarray):
+        try:
+            value_array = np.asarray(value)
+            other_array = np.asarray(other)
+        except (TypeError, ValueError):
+            return False
+        equal_nan = value_array.dtype.kind in "fc" and other_array.dtype.kind in "fc"
+        return np.array_equal(value_array, other_array, equal_nan=equal_nan)
+    if isinstance(value, (list, tuple)) or isinstance(other, (list, tuple)):
+        return (
+            type(value) is type(other)
+            and len(value) == len(other)
+            and all(_args_equal(item, other_item) for item, other_item in zip(value, other))
+        )
+    return bool(value == other)
 
 
 def format_prior_arg(value, width=96, truncate=False):

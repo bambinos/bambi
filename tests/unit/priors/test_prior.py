@@ -48,6 +48,39 @@ def test_prior_eq():
     assert prior1 != "bmb.Prior"
 
 
+@pytest.mark.parametrize(
+    ("location", "other_location", "equal"),
+    [
+        pytest.param([0, 1], np.array([0, 1]), True, id="same-values"),
+        pytest.param([0, 1], np.array([0, 2]), False, id="different-values"),
+        pytest.param([0, 1], np.array([[0, 1]]), False, id="different-shape"),
+        pytest.param([0, np.nan], np.array([0, np.nan]), True, id="matching-nan"),
+        pytest.param([0, 1], [0, 1], True, id="list"),
+        pytest.param([0, 1], [[0], [1, 2]], False, id="ragged-list"),
+    ],
+)
+def test_prior_eq_array_args(location, other_location, equal):
+    """Compare array-valued arguments by shape and values."""
+    # Comparing whole dictionaries tries to use the array comparison as one boolean.
+    prior = bmb.Prior("Normal", mu=np.array(location), sigma=1)
+    other = bmb.Prior("Normal", mu=other_location, sigma=1)
+
+    result = prior == other
+
+    assert result is equal
+
+
+def test_prior_eq_nested_array_args():
+    """Compare separate hyperpriors with equal array-valued arguments."""
+    # Each hyperprior has its own array so equality must compare the values.
+    prior = bmb.Prior("Normal", mu=0, sigma=bmb.Prior("HalfNormal", sigma=np.array([1, 2])))
+    other = bmb.Prior("Normal", mu=0, sigma=bmb.Prior("HalfNormal", sigma=np.array([1, 2])))
+
+    result = prior == other
+
+    assert result is True
+
+
 def test_prior_noncentered_field():
     """Test noncentered settings affect prior equality and string representations."""
     prior_default = bmb.Prior("Normal", mu=0, sigma=1)
