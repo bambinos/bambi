@@ -409,6 +409,15 @@ def test_truncated_rejects_invalid_bounds(kwargs, message):
         truncated(values, **kwargs)
 
 
+def test_truncated_rejects_nan_bound():
+    """Reject NaN in a truncation bound."""
+    # A comparison between the bounds alone would let NaN through.
+    values = np.array([1.0, 2.0])
+
+    with pytest.raises(ValueError, match="Truncation bounds cannot be NaN"):
+        truncated(values, lb=np.nan, ub=5)
+
+
 def test_truncated_rejects_multidimensional_responses():
     """Test truncated responses require one-dimensional observations."""
     values = np.arange(5)
