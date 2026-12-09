@@ -9,6 +9,7 @@ on:
       - "tests/**"
       - "pyproject.toml"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/pytensor-cache-cleanup.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -16,15 +17,21 @@ on:
       - "tests/**"
       - "pyproject.toml"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/pytensor-cache-cleanup.yml"
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      NUMBA_CPU_NAME: generic
+      PYTENSOR_FLAGS: >-
+        base_compiledir=${{ github.workspace }}/.pytensor,
+        linker=${{ matrix.pytensor-linker }},
+        numba__cache=True
     strategy:
       matrix:
         pixi-env: ["py312", "py313", "py314"]
         pytensor-linker: ["cvm", "numba"]
-
     name: CI on ${{ matrix.pixi-env }} | ${{ matrix.pytensor-linker }}
     steps:
       - name: Checkout source
@@ -37,21 +44,31 @@ jobs:
           pixi-version: v0.76.2
           environments: ${{ matrix.pixi-env }}
 
-      - name: Compute environment hash
-        id: env-hash
+      # Hash only the libraries whose installed versions affect compiled objects.
+      - name: Compute compiler toolchain hash
+        id: toolchain
         shell: bash
+        env:
+          PIXI_ENV: ${{ matrix.pixi-env }}
         run: |
-          pixi list \
-            --environment "${{ matrix.pixi-env }}" \
-            --json \
-            | sha256sum \
-            | awk '{print "hash="$1}' >> "$GITHUB_OUTPUT"
+          pixi run -e "$PIXI_ENV" python -c '
+          from importlib.metadata import PackageNotFoundError, version
+          for name in ("pytensor", "numba", "llvmlite", "numpy"):
+              try:
+                  installed = version(name)
+              except PackageNotFoundError:
+                  installed = "not-installed"
+              print(f"{name}=={installed}")
+          ' | tee /tmp/pytensor-toolchain.txt
+          echo "hash=$(sha256sum /tmp/pytensor-toolchain.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Restore PyTensor compilation cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.pytensor
-          key: pytensor-${{ runner.os }}-${{ runner.arch }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}-${{ steps.env-hash.outputs.hash }}
+          path: .pytensor
+          key: pytensor-compiled-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}-${{ steps.toolchain.outputs.hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pytensor-compiled-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}-${{ steps.toolchain.outputs.hash }}-
 
       - name: Run pre-commit checks
         run: pixi run -e ${{ matrix.pixi-env }} pre-commit run --all
@@ -61,7 +78,8 @@ jobs:
 
       - name: Run tests with Coverage
         env:
-          PYTENSOR_FLAGS: linker=${{ matrix.pytensor-linker }}
+          PYTENSOR_FLAGS: linker=${{ matrix.pytensor-linker }},numba__cache=True
+          NUMBA_CPU_NAME: generic
         run: pixi run -e ${{ matrix.pixi-env }} pytest -vv --cov=bambi --cov-report=term --cov-report=xml tests
 
       - name: Check Coverage Report
@@ -73,3 +91,48 @@ jobs:
           env_vars: OS,PYTHON
           name: codecov-umbrella
           fail_ci_if_error: false
+
+      - name: Check PyTensor cache
+        if: github.event_name == 'push'
+        id: cache-size
+        shell: bash
+        run: |
+          if [[ -d "$HOME/.pytensor" ]]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save updated PyTensor compilation cache
+        if: github.event_name == 'push' && steps.cache-size.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .pytensor
+          key: pytensor-compiled-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.pixi-env }}-${{ matrix.pytensor-linker }}-${{ steps.toolchain.outputs.hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  prune-pytensor-cache:
+    name: Keep the 3 newest cache entries per configuration
+    needs: test
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete older cache entries from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          # A configuration is OS + architecture + Pixi env + linker + toolchain hash.
+          # Ignore the trailing run id and attempt when counting entries.
+          gh cache list --ref refs/heads/main --key pytensor-compiled-v1- \
+            --limit 1000 --json id,key,createdAt \
+            | jq -r '
+                group_by(.key | sub("-[0-9]+-[0-9]+$"; ""))
+                | .[] | sort_by(.createdAt) | reverse | .[1:][]?.id
+              ' \
+            | while read -r id; do
+                echo "Deleting old PyTensor cache $id"
+                gh cache delete "$id" --repo "$GH_REPO"
+              done
