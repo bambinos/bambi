@@ -21,6 +21,28 @@ class TestDataAndFormula:
         with pytest.raises(ValueError, match="No outcome variable is set"):
             bmb.Model("x", pd.DataFrame({"x": [1]}))
 
+    @pytest.mark.parametrize(
+        "formula",
+        [
+            "truncated(y, 5, -5) ~ 1",
+            "truncated(y, 5, 5) ~ 1",
+            "constrained(y, 5, -5) ~ 1",
+            "truncated(y, lower, upper) ~ 1",
+        ],
+        ids=["reversed-scalars", "equal-scalars", "constrained", "reversed-array"],
+    )
+    def test_model_rejects_invalid_truncation_bounds(self, formula):
+        """Reject reversed or equal truncation bounds when constructing a model."""
+        # One reversed pair is enough to invalidate observation-specific bounds.
+        data = pd.DataFrame(
+            {"y": [1.0, 2.0, 3.0], "lower": [0.0, 0.0, 10.0], "upper": [5.0, 5.0, 5.0]}
+        )
+
+        with pytest.raises(
+            ValueError, match="lower truncation bound must be smaller than the upper bound"
+        ):
+            bmb.Model(formula, data)
+
     def test_model_categorical_argument(self):
         """Integer predictors named as categorical also form categorical interactions."""
         rng = np.random.default_rng(121195)

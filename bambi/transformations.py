@@ -664,6 +664,12 @@ def truncated(x, lb=None, ub=None):
     else:
         upper = np.full(len(x), np.inf)
 
+    if np.any(np.isnan(lower)) or np.any(np.isnan(upper)):
+        raise ValueError("Truncation bounds cannot be NaN.")
+
+    if np.any(lower >= upper):
+        raise ValueError("The lower truncation bound must be smaller than the upper bound.")
+
     # Construct output matrix
     result = np.column_stack([x, lower, upper])
 
