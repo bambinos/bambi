@@ -8,19 +8,19 @@ import numpy as np
 
 from scipy import special
 
+EPS = float_info.epsilon
+
 
 def force_within_unit_interval(x):
     """Make sure data in unit interval is in (0, 1)."""
-    eps = float_info.epsilon
-    x[x == 0] = eps
-    x[x == 1] = 1 - eps
+    x[x == 0] = EPS
+    x[x == 1] = 1 - EPS
     return x
 
 
 def force_greater_than_zero(x):
     """Make sure data in positive reals is in (0, infty)."""
-    eps = float_info.epsilon
-    x[x == 0] = eps
+    x[x == 0] = EPS
     return x
 
 
