@@ -110,7 +110,7 @@ watermark = ">=2.5.0,<3"
 pytest-mock = ">=3.15.1,<4"
 
 [tool.pixi.feature.docs.pypi-dependencies]
-great-docs = { git = "https://github.com/posit-dev/great-docs.git", rev = "1e1abaac12e80309fc03177fdec481d5e141cded" }
+great-docs = ">=0.18,<0.19"
 
 [tool.pixi.feature.jax.dependencies]
 blackjax = ">=1.5,<1.6"
