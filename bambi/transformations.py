@@ -644,7 +644,8 @@ def truncated(x, lb=None, ub=None):
         if lower.ndim == 0:
             lower = np.full(len(x), lower)
         elif lower.ndim == 1:
-            assert len(lower) == len(x), "The length of 'lb' must be equal to the one of 'x'"
+            if len(lower) != len(x):
+                raise ValueError("The length of 'lb' must be equal to the one of 'x'")
         else:
             raise ValueError("'lb' must be 0 or 1 dimensional.")
     else:
@@ -656,7 +657,8 @@ def truncated(x, lb=None, ub=None):
         if upper.ndim == 0:
             upper = np.full(len(x), upper)
         elif upper.ndim == 1:
-            assert len(upper) == len(x), "The length of 'ub' must be equal to the one of 'x'"
+            if len(upper) != len(x):
+                raise ValueError("The length of 'ub' must be equal to the one of 'x'")
         else:
             raise ValueError("'ub' must be 0 or 1 dimensional.")
     else:
@@ -710,8 +712,13 @@ def weighted(x, weights):
     x = np.asarray(x)
     weights = np.asarray(weights)
 
-    if any(weights < 0):
+    if np.any(weights < 0):
         raise ValueError("Weights must be positive.")
+
+    if weights.ndim == 0:
+        weights = np.full(len(x), weights)
+    elif weights.ndim != 1 or len(weights) != len(x):
+        raise ValueError("Weights must be a scalar or a one-dimensional array matching 'x'.")
 
     return np.column_stack([x, weights])
 

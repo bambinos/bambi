@@ -64,7 +64,7 @@ def extract_argument_names(expr, accepted_funcs):
     if value.func.id not in accepted_funcs:
         return None
 
-    # Check all arguments are either names or constants
+    # Check all arguments are names
     args = value.args
     if not all(isinstance(arg, ast.Name) for arg in args):
         return None
