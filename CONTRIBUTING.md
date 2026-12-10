@@ -192,7 +192,7 @@ if possible, compare it to other methods available in Bambi.
 * All **tests must pass**.
 
   ```shell
-  pixi run -e dev pytest tests
+  pixi run -e dev python -m pytest tests
   ```
 
 **This guide was derived from the [ArviZ guide to contributing](https://github.com/arviz-devs/arviz/blob/main/CONTRIBUTING.md)**
