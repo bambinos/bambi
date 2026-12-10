@@ -1,0 +1,54 @@
+import pymc as pm
+from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
+from pymc.model.fgraph import fgraph_from_model, model_from_fgraph, model_potential
+from pymc.testing import assert_equivalent_model
+from pytensor.graph.rewriting.utils import rewrite_graph
+
+
+def _has_custom_distribution(rv):
+    if isinstance(rv.owner.op, pm.Censored.rv_type):
+        rv = rv.owner.inputs[0]
+    return isinstance(rv.owner.op, (CustomDistRV, CustomSymbolicDistRV))
+
+
+def canonical_model(model):
+    graph, variables = fgraph_from_model(model)
+    custom_responses = [variables[rv] for rv in model.observed_RVs if _has_custom_distribution(rv)]
+
+    # Normalize parameter graphs before expanding the logp for custom distributions.
+    rewrite_graph(graph, include=("canonicalize",))
+    for node in custom_responses:
+        # PyMC creates a distinct operator type for each CustomDist.
+        rv, value = node.owner.inputs
+        logp = pm.logp(rv, value, warn_rvs=False)
+        dims = node.owner.op.dims
+        graph.replace(node, model_potential(logp, node.name, *dims), import_missing=True)
+
+    if custom_responses:
+        rewrite_graph(graph, include=("canonicalize",))
+    return model_from_fgraph(graph)
+
+
+def assert_models_equivalent(actual, expected):
+    actual_censored = {
+        rv.name for rv in actual.observed_RVs if isinstance(rv.owner.op, pm.Censored.rv_type)
+    }
+    expected_censored = {
+        rv.name for rv in expected.observed_RVs if isinstance(rv.owner.op, pm.Censored.rv_type)
+    }
+    assert actual_censored == expected_censored
+    assert_equivalent_model(canonical_model(actual), canonical_model(expected))
+    assert actual.coords == expected.coords
+
+
+class ModelComparison:
+    def test_bambi_matches_pymc(self, request):
+        """The generated graph and coordinates match the reference PyMC model."""
+        data = request.getfixturevalue(self.data_fixture)
+
+        model = self.make_bambi_model(data)
+        expected = self.make_pymc_model(data)
+
+        model.build()
+
+        assert_models_equivalent(model.backend.model, expected)

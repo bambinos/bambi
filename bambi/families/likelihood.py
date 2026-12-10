@@ -1,3 +1,4 @@
+from copy import copy
 from typing import NamedTuple
 import textwrap
 
@@ -74,7 +75,7 @@ class Likelihood:
             elif set(value) != set(self.DISTRIBUTIONS[self.name].params):
                 raise ValueError(f"'{value}' does not match the parameters of '{self.name}'")
         # Otherwise, no check is done. At your own risk!
-        self._params = value
+        self._params = copy(value)
 
     @property
     def parent(self):

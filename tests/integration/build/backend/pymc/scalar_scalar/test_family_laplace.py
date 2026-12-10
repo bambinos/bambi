@@ -1,0 +1,137 @@
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
+
+import bambi as bmb
+from bambi.backend.pymc.links import identity
+
+from tests.integration.build.backend.pymc.helpers import ModelComparison
+
+
+class TestScalePrior(ModelComparison):
+    data_fixture = "data_n100"
+
+    @staticmethod
+    def make_bambi_model(data):
+        formula = "y1 ~ y2"
+        priors = {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+            "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
+        }
+        model = bmb.Model(formula, data, family="laplace", priors=priors)
+        return model
+
+    @staticmethod
+    def make_pymc_model(data):
+        y = data["y1"].to_numpy()
+        x = data["y2"].to_numpy()
+        x_mean = np.array([x.mean()])
+        coords = {"__obs__": range(len(y))}
+        model = pm.Model(coords=coords)
+
+        with model:
+            observed = pm.Data("y1_data", y, dims="__obs__")
+            x_data = pm.Data("y2_data", x, dims="__obs__")
+
+            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
+            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
+            mu = pm.Deterministic("mu", predictor, dims="__obs__")
+
+            b = pm.HalfNormal("b", sigma=np.float64(1), shape=())
+
+            pm.Laplace("y1", mu=mu, b=b, observed=observed, dims="__obs__")
+
+        return model
+
+
+class TestFixedScale(ModelComparison):
+    data_fixture = "data_n100"
+    link = "identity"
+    inverse_link = staticmethod(identity)
+
+    @classmethod
+    def make_bambi_model(cls, data):
+        formula = "y1 ~ y2"
+        priors = {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+            "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
+            "b": 0.7,
+        }
+        model = bmb.Model(formula, data, family="laplace", link=cls.link, priors=priors)
+        return model
+
+    @classmethod
+    def make_pymc_model(cls, data):
+        y = data["y1"].to_numpy()
+        x = data["y2"].to_numpy()
+        x_mean = np.array([x.mean()])
+        coords = {"__obs__": range(len(y))}
+        model = pm.Model(coords=coords)
+
+        with model:
+            observed = pm.Data("y1_data", y, dims="__obs__")
+            x_data = pm.Data("y2_data", x, dims="__obs__")
+
+            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
+            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
+            mu = pm.Deterministic("mu", cls.inverse_link(predictor), dims="__obs__")
+
+            b = pm.Data("b", 0.7)
+
+            pm.Laplace("y1", mu=mu, b=b, observed=observed, dims="__obs__")
+
+        return model
+
+
+class TestLogLink(TestFixedScale):
+    link = "log"
+    inverse_link = staticmethod(pt.exp)
+
+
+class TestModeledScale(ModelComparison):
+    data_fixture = "data_n100"
+
+    @staticmethod
+    def make_bambi_model(data):
+        formula = bmb.Formula("y1 ~ y2", "b ~ y3")
+        priors = {
+            "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+            "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
+            "b": {
+                "Intercept": bmb.Prior("Normal", mu=0, sigma=0.5),
+                "y3": bmb.Prior("Normal", mu=0, sigma=0.25),
+            },
+        }
+        return bmb.Model(formula, data, family="laplace", priors=priors, center_predictors=False)
+
+    @staticmethod
+    def make_pymc_model(data):
+        y = data["y1"].to_numpy()
+        x = data["y2"].to_numpy()
+        z = data["y3"].to_numpy()
+        coords = {"__obs__": range(len(y))}
+        model = pm.Model(coords=coords)
+
+        with model:
+            observed = pm.Data("y1_data", y, dims="__obs__")
+            x_data = pm.Data("y2_data", x, dims="__obs__")
+            z_data = pm.Data("b_y3_data", z, dims="__obs__")
+
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
+            slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
+            predictor = intercept + x_data * slope
+            mu = pm.Deterministic("mu", predictor, dims="__obs__")
+
+            b_intercept = pm.Normal("b_Intercept", np.float64(0), np.float64(0.5), shape=())
+            b_slope = pm.Normal("b_y3", np.float64(0), np.float64(0.25), shape=())
+            b_predictor = b_intercept + z_data * b_slope
+            b_value = pt.exp(b_predictor)
+            b = pm.Deterministic("b", b_value, dims="__obs__")
+
+            pm.Laplace("y1", mu=mu, b=b, observed=observed, dims="__obs__")
+
+        return model
