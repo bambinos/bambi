@@ -76,11 +76,17 @@ bambi = { path = ".", editable = true }
 # Pixi's dual solver runs conda first.
 pytensor = "<3.4.0"
 
+[tool.pixi.constraints]
+# Apply the PyTensor bound before Pixi resolves PyPI dependencies.
+pytensor = ">=3.3.0,<3.4.0"
+
 ## Dependencies from conda channels
 [tool.pixi.feature.dev.dependencies]
+jupyterlab-lsp = ">=5.3.0,<6"
+
+[tool.pixi.feature.quality.dependencies]
 black = "==26.5.1"
 black-jupyter = "*"
-jupyterlab-lsp = ">=5.3.0,<6"
 pre-commit = "4.*"
 pylint = "==4.1.4"
 
@@ -126,12 +132,13 @@ python = "~=3.14.0"
 
 [tool.pixi.environments]
 default = { solve-group = "default" }
-dev = { features = ["dev", "test", "docs", "jax", "nutpie"], solve-group = "default" }
+dev = { features = ["dev", "quality", "test", "docs", "jax", "nutpie"], solve-group = "default" }
+quality = { features = ["quality"], solve-group = "default" }
 docs = { features = ["docs"], solve-group = "default" }
 # Only used for testing purposes
-py312 = {features = ["dev", "test", "docs", "jax", "nutpie", "py312"]}
-py313 = {features = ["dev", "test", "docs", "jax", "nutpie", "py313"]}
-py314 = {features = ["dev", "test", "docs", "jax", "nutpie", "py314"]}
+py312 = {features = ["dev", "quality", "test", "docs", "jax", "nutpie", "py312"]}
+py313 = {features = ["dev", "quality", "test", "docs", "jax", "nutpie", "py313"]}
+py314 = {features = ["dev", "quality", "test", "docs", "jax", "nutpie", "py314"]}
 
 
 [tool.pixi.feature.dev.tasks]
@@ -145,7 +152,10 @@ line-length = 100
 target-version = ["py312"]
 
 [tool.pytest.ini_options]
-addopts = "-p no:warnings"
+addopts = "-p no:warnings --import-mode=importlib"
+markers = [
+    "real_sampling: requires an actual inference algorithm rather than mocked sampling",
+]
 
 
 [tool.pylint.main]
