@@ -1,3 +1,5 @@
+import textwrap
+
 import pytensor
 import numpy as np
 
@@ -49,32 +51,161 @@ class Prior:
         self.args.update(kwargs_)
 
     def __eq__(self, other):
+        if self is other:
+            return True
         if not isinstance(other, type(self)):
             return False
-        return self.__dict__ == other.__dict__
+
+        attributes = vars(self).copy()
+        other_attributes = vars(other).copy()
+        args = attributes.pop("args")
+        other_args = other_attributes.pop("args")
+        return (
+            attributes == other_attributes
+            and args.keys() == other_args.keys()
+            and all(_args_equal(value, other_args[name]) for name, value in args.items())
+        )
+
+    def dist_repr(self, width=96):
+        """Format the distribution within the available width.
+
+        Arrays that cannot fit on a parameter line show their leading values and dimensions.
+        """
+        # Try inline first, if it fits return it
+        inline = self._inline_repr(width)
+        if len(inline) <= width:
+            return inline
+
+        # If inline does not fit, use multiline representation
+        args = dict(self.args)
+        if self.noncentered is not None:
+            args["noncentered"] = self.noncentered
+
+        lines = [textwrap.fill(self.name + "(", width=width, break_on_hyphens=False)]
+        for index, (name, value) in enumerate(args.items()):
+            comma = "," if index < len(args) - 1 else ""
+            label = f"{name}: "
+            argument_width = width - 4 - len(comma) - len(label)
+
+            if isinstance(value, Prior):
+                argument = value.dist_repr(width=argument_width)
+            else:
+                argument = format_prior_arg(value, argument_width, truncate=True)
+                argument = textwrap.fill(argument, width=argument_width, break_on_hyphens=False)
+
+            lines.append(textwrap.indent(label + argument, 4 * " "))
+            lines[-1] += comma
+
+        lines.append(")")
+        return "\n".join(lines)
+
+    def _inline_repr(self, width):
+        # pylint: disable=protected-access
+        args = []
+        for key, value in self.args.items():
+            argument = (
+                value._inline_repr(width)
+                if isinstance(value, Prior)
+                else format_prior_arg(value, width)
+            )
+            args.append(f"{key}: {argument}")
+
+        if self.noncentered is not None:
+            args.append(f"noncentered: {self.noncentered}")
+        return f"{self.name}({', '.join(args)})"
 
     def __str__(self):
-        args = ", ".join(
-            [
-                f"{k}: {format_arg(v, 4)}" if not isinstance(v, type(self)) else f"{k}: {v}"
-                for k, v in self.args.items()
-            ]
-        )
-        if self.noncentered is not None:
-            extra = f"noncentered: {self.noncentered}"
-            args = f"{args}, {extra}" if args else extra
-        return f"{self.name}({args})"
+        return self.dist_repr()
 
     def __repr__(self):
-        return self.__str__()
+        args = [repr(self.name)]
+        if not self.auto_scale:
+            args.append("auto_scale=False")
+
+        if self.dist is not None:
+            args.append(f"dist={getattr(self.dist, '__name__', repr(self.dist))}")
+
+        if self.noncentered is not None:
+            args.append(f"noncentered={self.noncentered!r}")
+
+        for name, value in self.args.items():
+            if isinstance(value, np.ndarray):
+                if value.ndim == 0 or (value.ndim == 1 and value.size <= 5):
+                    argument = repr(value.tolist())
+                else:
+                    argument = f"<array of shape {value.shape}>"
+            else:
+                argument = repr(value)
+            args.append(f"{name}={argument}")
+
+        return f"{type(self).__name__}({', '.join(args)})"
 
 
-def format_arg(value, decimals):
-    try:
-        outcome = np.round(value, decimals)
-    except:  # pylint: disable = bare-except
+def _args_equal(value, other):
+    if value is other:
+        return True
+    if isinstance(value, np.ndarray) or isinstance(other, np.ndarray):
         try:
-            outcome = value.name
-        except:  # pylint: disable = bare-except
-            outcome = value
-    return outcome
+            value_array = np.asarray(value)
+            other_array = np.asarray(other)
+        except (TypeError, ValueError):
+            return False
+        equal_nan = value_array.dtype.kind in "fc" and other_array.dtype.kind in "fc"
+        return np.array_equal(value_array, other_array, equal_nan=equal_nan)
+    if isinstance(value, (list, tuple)) or isinstance(other, (list, tuple)):
+        return (
+            type(value) is type(other)
+            and len(value) == len(other)
+            and all(_args_equal(item, other_item) for item, other_item in zip(value, other))
+        )
+    return bool(value == other)
+
+
+def format_prior_arg(value, width=96, truncate=False):
+    if isinstance(value, (np.ndarray, list, tuple)):
+        array = np.asarray(value)
+
+        if array.ndim == 0:
+            return format_prior_arg(array.item(), width)
+
+        if array.dtype.kind in "biufc":
+            limit = min(array.size, max(width, 0) + 1)
+            result = _format_array(array, limit)
+            if truncate and (limit < array.size or len(result) > width):
+                if array.ndim == 1:
+                    shape = f"{array.size} values"
+                else:
+                    shape = " × ".join(map(str, array.shape))
+
+                suffix = f" ({shape})"
+                result = "[...]" + suffix
+
+                for count in range(min(limit, array.size - 1), -1, -1):
+                    candidate = _format_array(array, count) + suffix
+                    if len(candidate) <= width:
+                        result = candidate
+                        break
+
+            return result
+
+    if isinstance(value, (float, complex, np.floating, np.complexfloating)):
+        return format(value, ".3g")
+
+    return str(getattr(value, "name", None) or value)
+
+
+def _format_array(array, limit):
+    if array.ndim == 1:
+        values = [format_prior_arg(value) for value in array[:limit]]
+        if limit < array.size:
+            values.append("...")
+    else:
+        values = []
+        for row in array:
+            if limit <= 0 and row.size:
+                values.append("...")
+                break
+            values.append(_format_array(row, limit))
+            limit -= row.size
+
+    return "[" + ", ".join(values) + "]"

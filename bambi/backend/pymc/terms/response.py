@@ -8,7 +8,7 @@ import pymc as pm
 import pytensor.tensor as pt
 
 from formulae.terms.call_utils import CallVarsExtractor
-from formulae.terms.call_resolver import get_function_from_module
+from formulae.terms.call_resolver import LazyVariable, get_function_from_module
 from pymc.distributions.continuous import TruncatedNormalRV
 from pymc.distributions.truncated import TruncatedRV
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
@@ -355,84 +355,61 @@ def _build_cr_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dic
     return {"observed": observed_data, "status": status_data, "cause": cause_data}
 
 
+def _argument_data_name(term: ResponseTerm, name: str) -> str:
+    """Name of the data of an argument: its column if it is just a column, else a derived name."""
+    argument = term.call_arguments()[name]
+    if isinstance(argument, LazyVariable):
+        return f"{argument.name}_data"
+    return f"{term.label}_{name}_data"
+
+
+def _build_argument_data(
+    term: ResponseTerm, name: str, column: int, dims: tuple[str], model: pm.Model
+):
+    """Build a scalar argument of the response call, or data when it is an expression."""
+    if name in term.scalar_mapping:
+        if term.scalar_mapping[name] is None:
+            return None
+        # The response data has the dtype produced by the response transformation.
+        return term.data[0, column].item()
+    return pm.Data(_argument_data_name(term, name), term.data[:, column], dims=dims, model=model)
+
+
 def _build_truncated_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
-    observed, lower, upper = term.data[:, 0], term.data[:, 1], term.data[:, 2]
-    call_args = _get_call_bound_arguments(term)
-    value_name = call_args["x"]
-    observed_data = pm.Data(value_name + "_data", observed, dims=dims, model=model)
-
-    if "lb" not in call_args:
-        lower_data = None
-    elif call_args["lb"] == "":
-        # A literal, all observations share the same lower bound.
-        lower_data = lower[0].item()
-    else:
-        # A variable name, lower bound is a vector of the same length as observed data.
-        lower_name = call_args["lb"]
-        lower_data = pm.Data(lower_name + "_data", lower, dims=dims, model=model)
-
-    if "ub" not in call_args:
-        upper_data = None
-    elif call_args["ub"] == "":
-        # A literal, all observations share the same upper bound.
-        upper_data = upper[0].item()
-    else:
-        # A variable name, upper bound is a vector of the same length as observed data.
-        upper_name = call_args["ub"]
-        upper_data = pm.Data(upper_name + "_data", upper, dims=dims, model=model)
-
-    return {"lower": lower_data, "upper": upper_data, "observed": observed_data}
+    value_name = _get_call_bound_arguments(term)["x"]
+    observed_data = pm.Data(value_name + "_data", term.data[:, 0], dims=dims, model=model)
+    lower = _build_argument_data(term, "lb", 1, dims, model)
+    upper = _build_argument_data(term, "ub", 2, dims, model)
+    return {"lower": lower, "upper": upper, "observed": observed_data}
 
 
 def _build_weighted_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
-    observed, weights = term.data[:, 0], term.data[:, 1]
-    call_args = _get_call_bound_arguments(term)
-
-    value_name = call_args["x"]
-    observed_data = pm.Data(value_name + "_data", observed, dims=dims, model=model)
-
-    if call_args["weights"] == "":
-        # A literal, all observations share the same weight.
-        weights_data = weights[0].item()
-    else:
-        # A variable name, weights are a vector of the same length as observed data.
-        weights_name = call_args["weights"]
-        weights_data = pm.Data(weights_name + "_data", weights, dims=dims, model=model)
-
+    value_name = _get_call_bound_arguments(term)["x"]
+    observed_data = pm.Data(value_name + "_data", term.data[:, 0], dims=dims, model=model)
+    weights_data = _build_argument_data(term, "weights", 1, dims, model)
     return {"weights": weights_data, "observed": observed_data}
 
 
 def _build_counts_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
     observed_data = pm.Data(term.label + "_data", term.data, dims=dims, model=model)
-    n_argument = term.components[0].call.kwargs.get("n")
-    n_name = getattr(n_argument, "name", None)
 
-    if n_argument is None:
-        n_data = pt.sum(observed_data, axis=1)
-    elif n_name is None:
-        n_data = term.data.sum(axis=1)[0].item()
-    else:
+    if "n" not in term.scalar_mapping:
         obs_dims = tuple(model.__bambi_attrs__["response_coords_data"])
-        n_data = pm.Data(n_name + "_data", term.data.sum(axis=1), dims=obs_dims, model=model)
+        n_data = pm.Data(
+            _argument_data_name(term, "n"), term.data.sum(axis=1), dims=obs_dims, model=model
+        )
+    elif term.scalar_mapping["n"] is None:
+        n_data = pt.sum(observed_data, axis=1)
+    else:
+        n_data = term.data.sum(axis=1)[0].item()
 
     return {"observed": observed_data, "n": n_data}
 
 
 def _build_binomial_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
-    successes, trials = term.data[:, 0], term.data[:, 1]
-    call_args = _get_call_bound_arguments(term)
-
-    successes_name = call_args["successes"]
-    successes_data = pm.Data(successes_name + "_data", successes, dims=dims, model=model)
-
-    if call_args["trials"] == "":
-        # A literal, all observations share the same number of trials.
-        trials_data = trials[0].item()
-    else:
-        # A variable name, trials are a vector of the same length as observed data.
-        trials_name = call_args["trials"]
-        trials_data = pm.Data(trials_name + "_data", trials, dims=dims, model=model)
-
+    successes_name = _get_call_bound_arguments(term)["successes"]
+    successes_data = pm.Data(successes_name + "_data", term.data[:, 0], dims=dims, model=model)
+    trials_data = _build_argument_data(term, "trials", 1, dims, model)
     return {"observed": successes_data, "n": trials_data}
 
 
@@ -530,17 +507,21 @@ def _build_new_cr_data(
 
 
 def _build_new_truncated_data(
-    term: ResponseTerm, data: pd.DataFrame, purpose: Purpose, kind: str | None
+    term: ResponseTerm,
+    data: pd.DataFrame,
+    purpose: Purpose,
+    kind: str | None,
 ):
     call_args = _get_call_bound_arguments(term)
     value_name = call_args["x"]
-    lower_name = call_args.get("lb", "")
-    upper_name = call_args.get("ub", "")
     n = data.shape[0]
+    variables = term.argument_variables()
 
     requires_bounds = purpose == "log_likelihood" or kind == "response_conditional"
     if requires_bounds:
-        missing_bounds = [name for name in (lower_name, upper_name) if name and name not in data]
+        missing_bounds = [
+            name for names in variables.values() for name in names if name not in data
+        ]
         if missing_bounds:
             names = ", ".join(repr(name) for name in missing_bounds)
             if purpose == "log_likelihood":
@@ -555,14 +536,7 @@ def _build_new_truncated_data(
     if purpose == "prediction" and kind in ("response", "response_params"):
         return {value_name + "_data": np.full(n, term.data[0, 0])}
 
-    # Re-evaluate the response call so transformed values and bounds stay consistent.
-    # Literal bounds need no data value.
-    data_dict = {}
-    if lower_name:
-        data_dict[lower_name] = data[lower_name].to_numpy()
-
-    if upper_name:
-        data_dict[upper_name] = data[upper_name].to_numpy()
+    data_dict = data.copy()
 
     if purpose == "prediction":
         value_data = np.full(n, term.data[0, 0])
@@ -571,30 +545,27 @@ def _build_new_truncated_data(
             raise ValueError(f"Response term variable '{value_name}' must be present in the data.")
         value_data = data[value_name].to_numpy()
 
-    data_dict = {value_name: value_data, **data_dict}
-    response_data = term.eval_new_data(pd.DataFrame(data_dict))
+    data_dict[value_name] = value_data
+    response_data = term.eval_new_data(data_dict)
     value, lower, upper = response_data[:, 0], response_data[:, 1], response_data[:, 2]
 
     output = {value_name + "_data": value}
-    if lower_name:
-        output[lower_name + "_data"] = lower
-    if upper_name:
-        output[upper_name + "_data"] = upper
+    for name, value in (("lb", lower), ("ub", upper)):
+        if name in variables:
+            output[_argument_data_name(term, name)] = value
 
     return output
 
 
 def _build_new_constrained_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purpose):
-    call_args = _get_call_bound_arguments(term)
-    value_name = call_args["x"]
-    lower_name = call_args.get("lb", "")
-    upper_name = call_args.get("ub", "")
+    value_name = _get_call_bound_arguments(term)["x"]
+    variables = term.argument_variables()
     n = data.shape[0]
 
-    bound_names = [name for name in (lower_name, upper_name) if name]
+    bound_names = list(dict.fromkeys(name for names in variables.values() for name in names))
     data_dict = {}
 
-    # Unlike truncation, named bounds must be present in new data.
+    # Scalar bound expressions can depend on columns, such as np.max(upper).
     # Only the response value gets a default from the original data when predicting.
     if purpose == "prediction":
         var_names = bound_names
@@ -620,10 +591,9 @@ def _build_new_constrained_data(term: ResponseTerm, data: pd.DataFrame, purpose:
     value, lower, upper = response_data[:, 0], response_data[:, 1], response_data[:, 2]
     output = {value_name + "_data": value}
 
-    if lower_name:
-        output[lower_name + "_data"] = lower
-    if upper_name:
-        output[upper_name + "_data"] = upper
+    for name, bound in (("lb", lower), ("ub", upper)):
+        if name in variables:
+            output[_argument_data_name(term, name)] = bound
 
     return output
 
@@ -631,8 +601,8 @@ def _build_new_constrained_data(term: ResponseTerm, data: pd.DataFrame, purpose:
 def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purpose):
     call_args = _get_call_bound_arguments(term)
     value_name = call_args["x"]
-    weights_name = call_args.get("weights", "")
     n = data.shape[0]
+    variables = term.argument_variables()
 
     # The response value is required for log-likelihood.
     # Missing weights default to one.
@@ -643,19 +613,19 @@ def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Pu
             raise ValueError(f"Response term variable '{value_name}' must be present in the data.")
         value_data = data[value_name].to_numpy()
 
-    data_dict = {value_name: value_data}
-    if weights_name:
-        if weights_name in data.columns:
-            data_dict[weights_name] = data[weights_name].to_numpy()
-        else:
-            data_dict[weights_name] = np.ones(n)
-
-    response_data = term.eval_new_data(pd.DataFrame(data_dict))
-    value, weights = response_data[:, 0], response_data[:, 1]
+    data_dict = data.copy()
+    data_dict[value_name] = value_data
+    if any(name not in data for name in variables.get("weights", ())):
+        component = term.components[0]
+        value = term.call_arguments()["x"].eval(data_dict, component.env)
+        weights = np.ones(n)
+    else:
+        response_data = term.eval_new_data(data_dict)
+        value, weights = response_data[:, 0], response_data[:, 1]
     output = {value_name + "_data": value}
 
-    if weights_name:
-        output[weights_name + "_data"] = weights
+    if "weights" in variables:
+        output[_argument_data_name(term, "weights")] = weights
 
     return output
 
@@ -663,13 +633,12 @@ def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Pu
 def _build_new_counts_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purpose):
     component = term.components[0]
     count_names = [argument.name for argument in component.call.args]
-    n_argument = component.call.kwargs.get("n")
-    n_name = getattr(n_argument, "name", None)
+    n_variables = term.argument_variables().get("n")
     n = data.shape[0]
 
     if purpose == "prediction":
         observed = np.zeros((n, term.data.shape[1]), dtype=term.data.dtype)
-        if n_argument is None:
+        if term.scalar_mapping.get("n", 0) is None:
             fixed_n = term.data[0].sum()
             observed[:, 0] = fixed_n
             warnings.warn(
@@ -679,13 +648,71 @@ def _build_new_counts_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purp
             )
 
         output = {term.label + "_data": observed}
-        if n_name is not None:
-            if n_name not in data.columns:
-                raise ValueError(f"Response term variable '{n_name}' must be present in the data.")
-            output[n_name + "_data"] = data[n_name].to_numpy()
+        if n_variables is not None:
+            _check_variables_in_data(n_variables, data)
+            totals = term.call_arguments()["n"].eval(data, component.env)
+            output[_argument_data_name(term, "n")] = np.broadcast_to(totals, (n,))
         return output
 
-    var_names = count_names + ([n_name] if n_name is not None else [])
+    var_names = count_names + list(n_variables or ())
+    _check_variables_in_data(var_names, data)
+
+    response_data = term.eval_new_data(data[var_names])
+    output = {term.label + "_data": response_data}
+    if n_variables is not None:
+        output[_argument_data_name(term, "n")] = response_data.sum(axis=1)
+    return output
+
+
+def _build_new_binomial_data(
+    term: ResponseTerm, data: pd.DataFrame, purpose: Purpose, kind: str | None
+):
+    successes_name = _get_call_bound_arguments(term)["successes"]
+    trials_names = term.argument_variables().get("trials")
+    n = data.shape[0]
+    var_names = list(trials_names or ())
+
+    # Successes are required only for log-likelihood.
+    # Trials must be provided if they were not provided as scalars.
+    if purpose == "log_likelihood":
+        var_names = [successes_name] + var_names
+
+    use_default_trials = (
+        purpose == "prediction"
+        and kind == "response_params"
+        and trials_names
+        and any(name not in data.columns for name in trials_names)
+    )
+    if not use_default_trials:
+        _check_variables_in_data(var_names, data)
+
+    if purpose == "prediction":
+        data_dict = {successes_name: np.zeros(n, dtype=term.data.dtype)}
+    else:
+        data_dict = {successes_name: data[successes_name].to_numpy()}
+
+    for name in trials_names or ():
+        data_dict[name] = np.ones(n, dtype=int) if use_default_trials else data[name].to_numpy()
+
+    response_data = term.eval_new_data(pd.DataFrame(data_dict))
+    successes, trials = response_data[:, 0], response_data[:, 1]
+    output = {successes_name + "_data": successes}
+
+    if trials_names is not None:
+        if use_default_trials:
+            trials = np.ones(n, dtype=int)
+            warnings.warn(
+                "Using n=1 for Binomial response-parameter predictions because the variables "
+                f"{list(trials_names)} used for the trials were not provided. Pass them "
+                "explicitly to predict for a different number of trials.",
+                UserWarning,
+            )
+        output[_argument_data_name(term, "trials")] = trials
+
+    return output
+
+
+def _check_variables_in_data(var_names: list[str], data: pd.DataFrame) -> None:
     missing_var_names = [name for name in var_names if name not in data.columns]
     if missing_var_names:
         present_var_names = [name for name in var_names if name in data.columns]
@@ -694,70 +721,6 @@ def _build_new_counts_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purp
             f"Required variables: {var_names}.\n"
             f"Present variables: {present_var_names}."
         )
-
-    response_data = term.eval_new_data(data[var_names])
-    output = {term.label + "_data": response_data}
-    if n_name is not None:
-        output[n_name + "_data"] = response_data.sum(axis=1)
-    return output
-
-
-def _build_new_binomial_data(
-    term: ResponseTerm, data: pd.DataFrame, purpose: Purpose, kind: str | None
-):
-    call_args = _get_call_bound_arguments(term)
-    successes_name = call_args["successes"]
-    trials_name = call_args.get("trials", "")
-    n = data.shape[0]
-    var_names = [trials_name] if trials_name else []
-
-    # Successes are required only for log-likelihood.
-    # Trials must be provided if they were not provided as literals.
-    if purpose == "log_likelihood":
-        var_names = [successes_name] + var_names
-
-    use_default_trials = (
-        purpose == "prediction"
-        and kind == "response_params"
-        and trials_name
-        and trials_name not in data.columns
-    )
-    missing_var_names = [
-        name for name in var_names if name not in data.columns and not use_default_trials
-    ]
-    if missing_var_names:
-        present_var_names = [name for name in var_names if name in data.columns]
-        raise ValueError(
-            "Response term variables must be present in the data.\n"
-            f"Required variables: {var_names}.\n"
-            f"Present variables: {present_var_names}."
-        )
-
-    if purpose == "prediction":
-        data_dict = {successes_name: np.zeros(n, dtype=term.data.dtype)}
-    else:
-        data_dict = {successes_name: data[successes_name].to_numpy()}
-
-    if trials_name:
-        if use_default_trials:
-            data_dict[trials_name] = np.ones(n, dtype=int)
-            warnings.warn(
-                "Using n=1 for Binomial response-parameter predictions because the trials "
-                f"column '{trials_name}' was not provided. Pass '{trials_name}' explicitly "
-                "to predict for a different number of trials.",
-                UserWarning,
-            )
-        else:
-            data_dict[trials_name] = data[trials_name].to_numpy()
-
-    response_data = term.eval_new_data(pd.DataFrame(data_dict))
-    successes, trials = response_data[:, 0], response_data[:, 1]
-    output = {successes_name + "_data": successes}
-
-    if trials_name:
-        output[trials_name + "_data"] = trials
-
-    return output
 
 
 def _build_new_generic_data(

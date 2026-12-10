@@ -1,0 +1,39 @@
+name: Monthly PyTensor cache cleanup
+
+on:
+  schedule:
+    - cron: "0 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete PyTensor caches unused for 30 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          cutoff=$(date -u -d '30 days ago' +%s)
+
+          gh cache list \
+            --repo "$GH_REPO" \
+            --ref refs/heads/main \
+            --key pytensor-compiled-v1- \
+            --limit 1000 \
+            --json id,lastAccessedAt \
+            | jq -r --argjson cutoff "$cutoff" '
+                .[]
+                | select(
+                    (.lastAccessedAt | fromdateiso8601) < $cutoff
+                  )
+                | .id
+              ' \
+            | while read -r id; do
+                echo "Deleting inactive PyTensor cache $id"
+                gh cache delete "$id" --repo "$GH_REPO"
+              done

@@ -1,3 +1,5 @@
+import textwrap
+
 from collections.abc import Callable
 from sys import float_info
 from typing import Any, NamedTuple
@@ -6,21 +8,19 @@ import numpy as np
 
 from scipy import special
 
-from bambi.utils import multilinify, indentify
+EPS = float_info.epsilon
 
 
 def force_within_unit_interval(x):
     """Make sure data in unit interval is in (0, 1)."""
-    eps = float_info.epsilon
-    x[x == 0] = eps
-    x[x == 1] = 1 - eps
+    x[x == 0] = EPS
+    x[x == 1] = 1 - EPS
     return x
 
 
 def force_greater_than_zero(x):
     """Make sure data in positive reals is in (0, infty)."""
-    eps = float_info.epsilon
-    x[x == 0] = eps
+    x[x == 0] = EPS
     return x
 
 
@@ -168,7 +168,14 @@ class Link:
             f"link: {self.link}",
             f"inverse_link: {self.inverse_link}",
         ]
-        return f"{self.__class__.__name__}({indentify(multilinify(args))}\n)"
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"
 
     def __repr__(self):
-        return self.__str__()
+        args = [repr(self.name)]
+        if self.name not in LINKS:
+            for name in ("link", "inverse_link"):
+                function = getattr(self, name)
+                if function is not None:
+                    args.append(f"{name}={getattr(function, '__name__', repr(function))}")
+        return f"{type(self).__name__}({', '.join(args)})"

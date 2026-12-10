@@ -2,6 +2,7 @@
 # pylint: disable=too-many-positional-arguments
 import logging
 import warnings
+import textwrap
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -51,10 +52,8 @@ from bambi.terms import ResponseTerm
 from bambi.transformations import transformations_namespace
 from bambi.utils import (
     as_dataset,
-    indentify,
     listify,
     remove_common_intercept,
-    wrapify,
 )
 
 _log = logging.getLogger("bambi")
@@ -1206,6 +1205,7 @@ class Model:
         """
         self._check_built()
 
+        var_names = [var_names] if isinstance(var_names, str) else var_names
         return self.backend.prior_predictive(
             draws=draws,
             var_names=var_names,
@@ -1581,70 +1581,65 @@ class Model:
             raise ValueError("'.formula' must be instance of 'str' or 'bambi.Formula'")
 
     def __str__(self):
-        # Empty list with the output parameters
         output_list = []
-
-        # Build header
+        width = 96
         parent_name = self.family.likelihood.parent
         formulas = self.formula.get_all_formulas()
         family_name = self.family.name
-        parent_parameter = self.parameters[parent_name]
-
-        links = [
-            f"{key} = {value.name}"
-            for key, value in self.family.link.items()
-            if key == parent_name or key in self.conditional_parameters
-        ]
         observations = self.response_term.data.shape[0]
 
         header_dict = {
-            "Formula: ": formulas,
-            "Family: ": family_name,
-            "Link: ": links,
             "Observations: ": str(observations),
-            "Priors: ": "",
+            "Family: ": family_name,
+            "Formula: ": formulas,
         }
 
-        width = 16
-        spacer = "\n" + " " * width
+        header_width = 14
+        spacer = "\n" + " " * header_width
         for key, value in header_dict.items():
-            output_list.append(key.rjust(width) + spacer.join(listify(value)))
+            lines = [
+                line
+                for item in listify(value)
+                for line in textwrap.wrap(str(item), width=width - header_width)
+            ]
+            output_list.append(key.rjust(header_width) + spacer.join(lines))
 
-        # Build priors section. Make sure the parent parameter goes first.
-        if self.parameter_graph.expression_nodes:
-            quantities_with_terms = self._quantities_with_terms()
-            priors_dict = {
-                parameter.label: make_priors_summary(parameter)
-                for parameter in quantities_with_terms.values()
-            }
-        else:
-            priors_dict = {parent_name: make_priors_summary(parent_parameter)}
+        parameters = {parent_name: self.parameters[parent_name]}
+        parameters.update(self.conditional_parameters)
+        parameters.update(self.marginal_parameters)
+        nonlinear = {
+            name: quantity
+            for name, quantity in self._quantities.items()
+            if isinstance(quantity, ConditionalCoefficient)
+        }
+        nonlinear.update(
+            (name, quantity)
+            for name, quantity in self._marginal_quantities.items()
+            if isinstance(quantity, MarginalCoefficient)
+        )
 
-            for name, parameter in self.conditional_parameters.items():
-                if parameter.is_parent:
-                    continue
-                priors_dict[name] = make_priors_summary(parameter)
-
-        for quantity in self._marginal_quantities.values():
-            if isinstance(quantity, MarginalCoefficient):
-                priors_dict[quantity.label] = prior_repr(quantity)
-
-        if self.marginal_parameters:
-            aux_str = "\n".join(
-                [prior_repr(parameter) for parameter in self.marginal_parameters.values()]
-            )
-            aux_str = "Auxiliary parameters\n" + wrapify(indentify(aux_str, 4), 100, 4)
-            key = parent_parameter.label if self.parameter_graph.expression_nodes else parent_name
-            if key in priors_dict:
-                priors_dict[key] += "\n\n" + aux_str
-            else:
-                priors_dict[key] = aux_str
-
-        for key, value in priors_dict.items():
-            priors_dict[key] = indentify(value, 4)
-
-        for key, value in priors_dict.items():
-            output_list.append(indentify(f"target = {key}" + "\n" + value, 4))
+        for title, quantities in (("Parameters", parameters), ("Nonlinear", nonlinear)):
+            if not quantities:
+                continue
+            conditional_blocks = []
+            marginal_lines = []
+            for name, quantity in quantities.items():
+                if isinstance(quantity, Conditional):
+                    label = quantity.label
+                    if isinstance(quantity, ConditionalParameter):
+                        label += f" (link: {self.family.link[name].name})"
+                    body = make_priors_summary(quantity, width=width - 8)
+                    conditional_blocks.append(
+                        textwrap.indent(label, 4 * " ") + "\n" + textwrap.indent(body, 8 * " ")
+                    )
+                else:
+                    marginal_lines.append(
+                        textwrap.indent(quantity.dist_repr(width=width - 4), 4 * " ")
+                    )
+            body = "\n\n".join(conditional_blocks)
+            if marginal_lines:
+                body += ("\n\n" if body else "") + "\n".join(marginal_lines)
+            output_list.append(f"\n{title}:\n{body}")
 
         if self.backend and self.backend.fit:
             foot_list = [
@@ -1653,7 +1648,9 @@ class Model:
                 "* To see a summary or plot of the posterior pass the object returned by .fit() to "
                 "az.summary() or az.plot_trace()",
             ]
-            output_list.extend(foot_list)
+            output_list.extend(
+                textwrap.fill(line, width=width, subsequent_indent=4 * " ") for line in foot_list
+            )
 
         return "\n".join(output_list)
 
@@ -1801,52 +1798,30 @@ def prepare_data(
     return data
 
 
-def prior_repr(term) -> str:
-    """Get a string representation of a Bambi term."""
-    return f"{term.label} ~ {term.prior}"
-
-
-def hsgp_repr(term) -> str:
-    """Get a string representation of a Bambi HSGP term."""
-    output_list = [
-        f"cov: {term.cov}",
-        *[f"{key} ~ {value}" for key, value in term.prior.items()],
-    ]
-    output_list = ["    " + element for element in output_list]
-    output_list.insert(0, term.name)
-    return "\n".join(output_list)
-
-
-def smooth_repr(term) -> str:
-    """Format a smooth term with one indented line per prior block."""
-    blocks = [
-        f"    {name} ~ {term.prior[name]}"
-        for name in ("constant", "linear", "curvature")
-        if name in term.prior
-    ]
-    return "\n".join([term.name, *blocks])
-
-
-def make_priors_summary(parameter: ConditionalParameter) -> str:
+def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
     priors_common = [
-        prior_repr(term) for term in parameter.common_terms.values() if term.kind != "offset"
+        term.dist_repr(width=width - 4)
+        for term in parameter.common_terms.values()
+        if term.kind != "offset"
     ]
     if parameter.intercept_term:
-        priors_common.insert(0, prior_repr(parameter.intercept_term))
+        priors_common.insert(0, parameter.intercept_term.dist_repr(width=width - 4))
 
     # Group-specific effects
-    priors_group = [prior_repr(term) for term in parameter.group_specific_terms.values()]
+    priors_group = [
+        term.dist_repr(width=width - 4) for term in parameter.group_specific_terms.values()
+    ]
 
     # Offsets
-    offsets = [f"{term.name} ~ 1" for term in parameter.offset_terms.values()]
+    offsets = [term.dist_repr(width=width - 4) for term in parameter.offset_terms.values()]
 
     # HSGP
-    hsgp = [hsgp_repr(term) for term in parameter.hsgp_terms.values()]
+    hsgp = [term.dist_repr(width=width - 4) for term in parameter.hsgp_terms.values()]
 
     # Smooths
-    smooths = [smooth_repr(term) for term in parameter.smooth_terms.values()]
+    smooths = [term.dist_repr(width=width - 4) for term in parameter.smooth_terms.values()]
 
     priors_dict = {
         "Common-level effects": priors_common,
@@ -1859,7 +1834,15 @@ def make_priors_summary(parameter: ConditionalParameter) -> str:
     priors_list = []
     for group, priors in priors_dict.items():
         if priors:
-            priors_list.append(group + "\n" + wrapify(indentify("\n".join(priors), 4), 100, 4))
+            priors_list.append(group + "\n" + textwrap.indent("\n".join(priors), 4 * " "))
+
+    if parameter.expression is not None:
+        priors_list.insert(
+            0,
+            textwrap.fill(
+                f"Expression: {parameter.expression.source}", width=width, subsequent_indent=4 * " "
+            ),
+        )
 
     return "\n\n".join(priors_list)
 

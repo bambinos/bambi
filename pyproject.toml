@@ -32,7 +32,7 @@ dependencies = [
     "pandas>=1.0.0",
     "pymc>=6.3.1,<7.0.0",
     "pytensor>=3.3.0,<4.0.0",
-    "scipy<1.18",
+    "scipy",
     "seaborn>=0.13.2,<0.14",
     "xarray",
 ]
@@ -71,17 +71,16 @@ preview = ["pixi-build"]
 [tool.pixi.pypi-dependencies]
 bambi = { path = ".", editable = true }
 
-[tool.pixi.dependencies]
-# NOTE: Even we get all dependencies we need through installation of Bambi itself
-# Pixi's dual solver runs conda first.
-numpy = "<2.5"
-scipy = "<1.18"
+[tool.pixi.constraints]
+pytensor = "<3.4"
 
 ## Dependencies from conda channels
 [tool.pixi.feature.dev.dependencies]
+jupyterlab-lsp = ">=5.3.0,<6"
+
+[tool.pixi.feature.quality.dependencies]
 black = "==26.5.1"
 black-jupyter = "*"
-jupyterlab-lsp = ">=5.3.0,<6"
 pre-commit = "4.*"
 pylint = "==4.1.4"
 
@@ -105,7 +104,7 @@ watermark = ">=2.5.0,<3"
 pytest-mock = ">=3.15.1,<4"
 
 [tool.pixi.feature.docs.pypi-dependencies]
-great-docs = { git = "https://github.com/posit-dev/great-docs.git", rev = "1e1abaac12e80309fc03177fdec481d5e141cded" }
+great-docs = ">=0.18,<0.19"
 
 [tool.pixi.feature.jax.dependencies]
 blackjax = ">=1.5,<1.6"
@@ -127,12 +126,13 @@ python = "~=3.14.0"
 
 [tool.pixi.environments]
 default = { solve-group = "default" }
-dev = { features = ["dev", "test", "docs", "jax", "nutpie"], solve-group = "default" }
+dev = { features = ["dev", "quality", "test", "docs", "jax", "nutpie"], solve-group = "default" }
+quality = { features = ["quality"], solve-group = "default" }
 docs = { features = ["docs"], solve-group = "default" }
 # Only used for testing purposes
-py312 = {features = ["dev", "test", "docs", "jax", "nutpie", "py312"]}
-py313 = {features = ["dev", "test", "docs", "jax", "nutpie", "py313"]}
-py314 = {features = ["dev", "test", "docs", "jax", "nutpie", "py314"]}
+py312 = {features = ["dev", "quality", "test", "docs", "jax", "nutpie", "py312"]}
+py313 = {features = ["dev", "quality", "test", "docs", "jax", "nutpie", "py313"]}
+py314 = {features = ["dev", "quality", "test", "docs", "jax", "nutpie", "py314"]}
 
 
 [tool.pixi.feature.dev.tasks]
@@ -146,7 +146,10 @@ line-length = 100
 target-version = ["py312"]
 
 [tool.pytest.ini_options]
-addopts = "-p no:warnings"
+addopts = "-p no:warnings --import-mode=importlib"
+markers = [
+    "real_sampling: requires an actual inference algorithm rather than mocked sampling",
+]
 
 
 [tool.pylint.main]
