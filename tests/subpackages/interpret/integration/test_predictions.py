@@ -1,10 +1,12 @@
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 from matplotlib.figure import Figure
 
 import bambi as bmb
 from bambi.interpret import plot_predictions, predictions
+from bambi.utils import as_dataset
 from tests.subpackages.interpret.integration.helpers import summarize_draws
 
 
@@ -58,6 +60,77 @@ def distributional_fixture(mock_pymc_sample):
 
 
 class TestPredictions:
+
+    def test_empirical_data_weights_and_estimate_draws(self, mtcars_fixture):
+        """Average empirical prediction draws using positional weights."""
+        model, idata = mtcars_fixture
+        data = model.data.iloc[:6].copy()
+        weights = np.arange(1, 7)
+
+        unit = predictions(model, idata, data=data)
+        result = predictions(model, idata, data=data, average_by="all", weights=weights)
+
+        assert len(unit.summary) == len(data)
+        expected = (
+            unit.draws["estimates"]["estimate"]
+            .weighted(xr.DataArray(weights, dims="__obs__"))
+            .mean("__obs__")
+        )
+        observed = result.draws["estimates"]["estimate"].isel(__obs__=0, drop=True)
+        xr.testing.assert_allclose(observed, expected)
+        np.testing.assert_allclose(result.summary["estimate"], expected.mean(("chain", "draw")))
+
+    def test_weights_reject_conditional_grid(self, mtcars_fixture):
+        """Reject empirical weights when predictions use a conditional grid."""
+        model, idata = mtcars_fixture
+
+        with pytest.raises(
+            ValueError, match=r"weights can only be used when conditional is None\."
+        ):
+            predictions(
+                model,
+                idata,
+                conditional={"am": [0, 1]},
+                average_by="all",
+                weights=np.ones(len(model.data)),
+            )
+
+    def test_new_defaults_leave_predictions_unchanged(self, mtcars_fixture):
+        """Keep existing prediction behavior when new options use their defaults."""
+        model, idata = mtcars_fixture
+
+        default = predictions(model, idata)
+        explicit = predictions(
+            model,
+            idata,
+            data=model.data,
+            weights=None,
+            include_group_specific=True,
+        )
+
+        pd.testing.assert_frame_equal(default.summary, explicit.summary)
+        xr.testing.assert_allclose(
+            as_dataset(default.draws["predictions"]),
+            as_dataset(explicit.draws["predictions"]),
+        )
+
+    def test_data_validation_and_weight_validation(self, mtcars_fixture):
+        """Validate empirical rows and weights before prediction averaging."""
+        model, idata = mtcars_fixture
+
+        with pytest.raises(ValueError, match="missing model covariates"):
+            predictions(model, idata, data=model.data.drop(columns="hp"))
+        with pytest.raises(ValueError, match="conditional is None"):
+            predictions(model, idata, conditional="hp", data=model.data)
+        with pytest.raises(ValueError, match="weights require average_by"):
+            predictions(model, idata, weights=np.ones(len(model.data)))
+        with pytest.raises(ValueError, match="positive total weight"):
+            predictions(
+                model,
+                idata,
+                average_by="all",
+                weights=np.zeros(len(model.data)),
+            )
 
     def test_binomial_predictions_keep_literal_trials(self, data_beetle, mock_pymc_sample):
         """Keep a literal trial count out of the prediction grid."""

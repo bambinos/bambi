@@ -311,7 +311,10 @@ def get_summary_stats(
 
 
 def _average_draws(
-    x: DataArray, data: DataFrame, by: str | list[str]
+    x: DataArray,
+    data: DataFrame,
+    by: str | list[str],
+    weights: np.ndarray | None = None,
 ) -> tuple[DataArray, DataFrame]:
     """Average draws over the rows of `data` that share the same values of `by`.
 
@@ -327,6 +330,8 @@ def _average_draws(
         The data used to compute the draws, one row per `__obs__` entry.
     by : str or list[str]
         Column name(s) to group by. `"all"` averages over all the rows.
+    weights : ndarray or None
+        Finite nonnegative positional weights. Weights are normalized within groups.
 
     Returns
     -------
@@ -344,13 +349,45 @@ def _average_draws(
             groups = grouped.ngroup().to_numpy()
             groups_data = grouped.size().index.to_frame(index=False)
 
-    averaged = (
-        x.groupby(xr.DataArray(groups, dims="__obs__", name="__group__"))
-        .mean()
-        .rename({"__group__": "__obs__"})
-        .transpose(*x.dims)
-    )
+    if weights is None:
+        averaged = x.groupby(xr.DataArray(groups, dims="__obs__", name="__group__")).mean()
+    else:
+        weights = np.asarray(weights, dtype=float)
+        if weights.shape != (len(data),) or not np.isfinite(weights).all() or (weights < 0).any():
+            raise ValueError("weights must be finite, nonnegative and match the data rows.")
+        totals = np.bincount(groups, weights=weights)
+        if (totals <= 0).any():
+            raise ValueError("weights must have positive total weight within every group.")
+        normalized = weights / totals[groups]
+        weighted = x * xr.DataArray(normalized, dims="__obs__")
+        averaged = weighted.groupby(xr.DataArray(groups, dims="__obs__", name="__group__")).sum()
+    averaged = averaged.rename({"__group__": "__obs__"}).transpose(*x.dims)
     return averaged, groups_data
+
+
+def _validate_data(model: Model, data: DataFrame | None, conditional) -> DataFrame:
+    """Return empirical prediction rows after validating required model covariates."""
+    if data is None:
+        return model.data
+    if conditional is not None:
+        raise ValueError("data can only be used when conditional is None.")
+    if not isinstance(data, pd.DataFrame) or data.empty:
+        raise ValueError("data must be a nonempty pandas DataFrame.")
+    if not data.columns.is_unique:
+        raise ValueError("data must have unique column names.")
+    covariates = model.get_covariates().tolist()
+    missing = set(covariates) - set(data.columns)
+    if missing:
+        raise ValueError(f"data is missing model covariates: {sorted(missing)}.")
+    if data[covariates].isna().any().any():
+        raise ValueError("data model covariates must not contain missing values.")
+    return data
+
+
+def _add_estimates(draws: DataTree, estimates: DataArray) -> DataTree:
+    """Add processed draw-wise estimates without changing existing DataTree nodes."""
+    draws["estimates"] = xr.Dataset({"estimate": estimates})
+    return draws
 
 
 def _join_prediction_data(preds_data: DataFrame, stats_data: DataFrame) -> DataFrame:
@@ -378,6 +415,8 @@ def _build_predictions(
     conditional: str | list[str] | dict[str, ConditionalValues] | None,
     target: str,
     transforms: dict | None,
+    data: DataFrame | None = None,
+    include_group_specific: bool = True,
 ) -> tuple[DataTree, DataFrame, list[str], str, str, Callable]:
     """Shared prediction pipeline for comparisons and slopes.
 
@@ -411,6 +450,7 @@ def _build_predictions(
     target_info = resolve_target(model, target)
     response_transform = transforms.get(target_info.response_name, identity)
 
+    reference_data = _validate_data(model, data, conditional)
     cond = ConditionalVariables.from_param(model.data, conditional)
     covariates = model.get_covariates().tolist()
     defaults = DefaultVariables.from_model(
@@ -420,7 +460,7 @@ def _build_predictions(
     # Unit level: copy observed data with focal variable substituted
     if not cond.variables:
         focal_name = focal_variable.name
-        empirical_data = model.data[covariates].copy()
+        empirical_data = reference_data[covariates].copy()
         preds_data = pd.concat(
             [empirical_data.assign(**{focal_name: val}) for val in focal_variable],
             ignore_index=True,
@@ -444,6 +484,7 @@ def _build_predictions(
         "idata": idata,
         "data": preds_data,
         "inplace": False,
+        "include_group_specific": include_group_specific,
     }
     preds_idata = model.predict(**pred_kwargs, kind=target_info.predict_kind)
 
@@ -469,6 +510,9 @@ def predictions(
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
     transforms: dict | None = None,
     sample_new_groups: bool | None = None,
+    data: DataFrame | None = None,
+    weights: np.ndarray | None = None,
+    include_group_specific: bool = True,
 ) -> Result:
     """Compute conditional adjusted predictions.
 
@@ -498,12 +542,21 @@ def predictions(
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
+    data : pandas.DataFrame or None
+        Empirical rows used for unit-level predictions when ``conditional`` is None.
+        Defaults to the model data.
+    weights : array-like or None
+        Positional weights over the empirical rows used when ``conditional`` is None.
+        Weights are used for draw-wise averaging and normalized within each group.
+    include_group_specific : bool
+        Whether to include group-specific effects in predictions. Default is True.
 
     Returns
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw posterior draws).
+        `.draws` (DataTree of raw posterior draws). The processed draw-wise quantity
+        summarized in `.summary` is available as `.draws["estimates"]["estimate"]`.
 
     Raises
     ------
@@ -519,13 +572,16 @@ def predictions(
     target_info = resolve_target(model, target)
     response_transform = transforms.get(target_info.response_name, identity)
 
+    if weights is not None and conditional is not None:
+        raise ValueError("weights can only be used when conditional is None.")
+    reference_data = _validate_data(model, data, conditional)
     cond = ConditionalVariables.from_param(model.data, conditional)
     covariates = model.get_covariates().tolist()
     defaults = DefaultVariables.from_model(model.data, covariates, cond.names)
 
     # Unit level predictions
     if not cond.variables:
-        preds_data = model.data[covariates].copy()
+        preds_data = reference_data[covariates].copy()
     # Data grid predictions
     else:
         all_vars = cond.variables + defaults.variables
@@ -543,13 +599,16 @@ def predictions(
         "idata": idata,
         "data": preds_data,
         "inplace": False,
+        "include_group_specific": include_group_specific,
     }
     idata = model.predict(**pred_kwargs, kind=target_info.predict_kind)
     y_hat = as_dataset(idata[target_info.group])[target_info.var_name]
 
     y_hat = response_transform(y_hat)
     if average_by is not None:
-        y_hat, preds_data = _average_draws(y_hat, preds_data, average_by)
+        y_hat, preds_data = _average_draws(y_hat, preds_data, average_by, weights)
+    elif weights is not None:
+        raise ValueError("weights require average_by.")
     stats_data = get_summary_stats(y_hat, prob, use_hdi)
     summary_df = aggregate(
         data=_join_prediction_data(preds_data, stats_data),
@@ -557,7 +616,7 @@ def predictions(
         preserve=_extract_dim_columns(stats_data, []),
     )
 
-    return Result(summary=summary_df, draws=idata)
+    return Result(summary=summary_df, draws=_add_estimates(idata, y_hat))
 
 
 def plot_predictions(
@@ -663,6 +722,9 @@ def comparisons(
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
     transforms: dict | None = None,
     sample_new_groups: bool | None = None,
+    data: DataFrame | None = None,
+    weights: np.ndarray | None = None,
+    include_group_specific: bool = True,
 ) -> Result:
     """Compute conditional adjusted comparisons.
 
@@ -695,12 +757,21 @@ def comparisons(
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
+    data : pandas.DataFrame or None
+        Empirical rows used to build counterfactual predictions when ``conditional`` is None.
+        Defaults to the model data.
+    weights : array-like or None
+        Positional weights over the empirical rows used when ``conditional`` is None.
+        Weights are used for draw-wise averaging and normalized within each group.
+    include_group_specific : bool
+        Whether to include group-specific effects in predictions. Default is True.
 
     Returns
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw posterior draws).
+        `.draws` (DataTree of raw posterior draws). The processed draw-wise quantity
+        summarized in `.summary` is available as `.draws["estimates"]["estimate"]`.
 
     Raises
     ------
@@ -716,6 +787,8 @@ def comparisons(
     comparison_fn = get_comparison_func(comparison)
     con = ComparisonVariable.from_param(model.data, contrast)
 
+    if weights is not None and conditional is not None:
+        raise ValueError("weights can only be used when conditional is None.")
     compare_idata, preds_data, context_columns, var, group, response_transform = _build_predictions(
         model,
         idata,
@@ -723,6 +796,8 @@ def comparisons(
         conditional,
         target,
         transforms,
+        data,
+        include_group_specific,
     )
 
     compared_draws = compare(
@@ -738,11 +813,15 @@ def comparisons(
 
     # Average within each draw (if requested), then compute mean and uncertainty over (chain, draw)
     summary_draws = {}
+    estimate_draws = {}
     summary_data = context_data
     for k, v in compared_draws.items():
         v = response_transform(v)
         if average_by is not None:
-            v, summary_data = _average_draws(v, context_data, average_by)
+            v, summary_data = _average_draws(v, context_data, average_by, weights)
+        elif weights is not None:
+            raise ValueError("weights require average_by.")
+        estimate_draws[k] = v
         summary_draws[k] = get_summary_stats(v, prob, use_hdi)
     # Comparison column name corresponds to the contrast values being compared (e.g., 1_vs_4)
     comparison_df = (
@@ -766,7 +845,11 @@ def comparisons(
     summary_df.insert(0, "term", con.variable.name)
     summary_df.insert(1, "estimate_type", estimate_type)
 
-    return Result(summary=summary_df, draws=compare_idata)
+    estimates = xr.concat(
+        list(estimate_draws.values()),
+        dim=pd.Index(list(estimate_draws), name="comparison"),
+    )
+    return Result(summary=summary_df, draws=_add_estimates(compare_idata, estimates))
 
 
 def plot_comparisons(

@@ -8,6 +8,44 @@ from tests.subpackages.interpret.integration.helpers import summarize_draws
 
 class TestComparisons:
 
+    def test_empirical_data_weights_and_estimate_draws(self, mtcars_fixture):
+        """Expose weighted empirical contrast draws alongside their summary."""
+        model, idata = mtcars_fixture
+        data = model.data.iloc[:8].copy()
+        weights = np.arange(1, 9)
+
+        result = comparisons(
+            model,
+            idata,
+            {"am": [0, 1]},
+            data=data,
+            average_by="all",
+            weights=weights,
+        )
+
+        estimates = result.draws["estimates"]["estimate"]
+        assert estimates.sizes["comparison"] == 1
+        assert estimates.sizes["__obs__"] == 1
+        np.testing.assert_allclose(
+            result.summary["estimate"], estimates.mean(("chain", "draw")).values.ravel()
+        )
+
+    def test_weights_reject_conditional_grid(self, mtcars_fixture):
+        """Reject empirical weights when comparisons use a conditional grid."""
+        model, idata = mtcars_fixture
+
+        with pytest.raises(
+            ValueError, match=r"weights can only be used when conditional is None\."
+        ):
+            comparisons(
+                model,
+                idata,
+                contrast={"hp": [100, 150]},
+                conditional={"am": [0, 1]},
+                average_by="all",
+                weights=np.ones(len(model.data)),
+            )
+
     def test_categorical_response_multiple_comparison_summary(self, food_choice):
         """Keep all three response categories for every pairwise contrast and sex."""
         model, idata = food_choice
