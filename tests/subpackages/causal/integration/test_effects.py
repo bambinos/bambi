@@ -196,9 +196,7 @@ def test_public_wrappers_match_shared_implementation(
         **private_kwargs,
     )
     for node in ("effects", "standardized"):
-        xr.testing.assert_identical(
-            as_dataset(public.draws[node]), as_dataset(private.draws[node])
-        )
+        xr.testing.assert_identical(as_dataset(public.draws[node]), as_dataset(private.draws[node]))
     pd.testing.assert_frame_equal(public.summary, private.summary)
     assert public.metadata == private.metadata
 
@@ -1156,9 +1154,7 @@ def test_inputs_and_global_rng_are_unchanged(monkeypatch, reference):
     first = compute(model, idata, reference, include_group_specific=False)
     second = compute(model, idata, reference, include_group_specific=False)
     for name in ["effects", "standardized"]:
-        xr.testing.assert_identical(
-            as_dataset(first.draws[name]), as_dataset(second.draws[name])
-        )
+        xr.testing.assert_identical(as_dataset(first.draws[name]), as_dataset(second.draws[name]))
     pd.testing.assert_frame_equal(model.data, before_model)
     pd.testing.assert_frame_equal(reference, before_reference)
     xr.testing.assert_identical(as_dataset(idata["posterior"]).copy(deep=True), before_posterior)
