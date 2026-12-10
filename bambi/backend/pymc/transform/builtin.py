@@ -83,11 +83,9 @@ def _(parameters):
 
 
 @transforms_registry.transform_predictor(Categorical, "p")
-def _(predictor, _parameters, inverse_link):
-    if predictor.ndim == 1:
-        zeros = pt.zeros(shape=(1,))
-    else:
-        zeros = pt.zeros(shape=(predictor.shape[0], 1))
+@transforms_registry.transform_predictor(Multinomial, "p")
+def _probabilities_from_reference_logits(predictor, _parameters, inverse_link):
+    zeros = pt.zeros((predictor.shape[0], 1))
     return inverse_link(pt.concatenate((zeros, predictor), axis=-1))
 
 
@@ -178,15 +176,6 @@ def _(parameters):
         "sigma": parameters["mu"] / (parameters["alpha"] ** 0.5),
         "psi": parameters["psi"],
     }
-
-
-@transforms_registry.transform_predictor(Multinomial, "p")
-def _(predictor, _parameters, inverse_link):
-    if predictor.ndim == 1:
-        zeros = pt.zeros(shape=(1,))
-    else:
-        zeros = pt.zeros(shape=(predictor.shape[0], 1))
-    return inverse_link(pt.concatenate((zeros, predictor), axis=-1))
 
 
 @transforms_registry.transform_parameters(OrderedBeta)
