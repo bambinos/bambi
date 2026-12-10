@@ -11,6 +11,7 @@ import pymc as pm
 import xarray as xr
 from arviz_stats import thin
 from pymc.backends.arviz import apply_function_over_dataset, coords_and_dims_for_inferencedata
+from pymc.distributions.continuous import FlatRV, HalfFlatRV
 from pymc.exceptions import ShapeWarning
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
 from pymc.model.transform.conditioning import remove_value_transforms
@@ -231,7 +232,7 @@ class PyMCModel:
                 parameter.label for parameter in self.spec.parameters.values()
             }
             for unobserved in self.model.unobserved_RVs:
-                if "Flat" in str(unobserved):
+                if isinstance(unobserved.owner.op, (FlatRV, HalfFlatRV)):
                     flat_rvs.append(unobserved.name)
                 else:
                     is_likelihood_param = unobserved.name in likelihood_parameter_names
@@ -508,15 +509,23 @@ class PyMCModel:
 
         # It's assumed the user always wants the parameter 'predictions' (mu, sigma, etc.)
         with _suppress_logging(), model:
-            posterior_for_prediction = pm.compute_deterministics(
+            deterministics = pm.compute_deterministics(
                 dataset=posterior_for_prediction,
                 var_names=parameters_names,
                 progressbar=progressbar,
-                extend_dataset=True,
             )
+        # PyMC numbers the computed draws from zero, even when the trace has draw labels.
+        deterministics = deterministics.assign_coords(
+            {
+                dim: posterior_for_prediction.coords[dim]
+                for dim in ("chain", "draw")
+                if dim in posterior_for_prediction.coords
+            }
+        )
+        posterior_for_prediction = posterior_for_prediction.assign(deterministics)
 
-        idata["posterior"] = as_dataset(idata["posterior"]).merge(
-            posterior_for_prediction[parameters_names], compat="override"
+        idata["posterior"] = as_dataset(idata["posterior"]).assign(
+            posterior_for_prediction[parameters_names]
         )
 
         if kind in ("response", "response_conditional", "time_and_cause"):
@@ -533,6 +542,7 @@ class PyMCModel:
             )
             if interventions:
                 prediction_model = pm.do(prediction_model, interventions)
+
             build_response_prediction_variables(
                 self.spec.response_term,
                 prediction_model,
@@ -662,7 +672,11 @@ class PyMCModel:
         )
         new_coords = {"__obs__": range(len(data))}
         new_data = build_new_response_data(
-            self.spec.response_term, data, self.spec.family, purpose, kind
+            self.spec.response_term,
+            data,
+            self.spec.family,
+            purpose,
+            kind,
         )
         factor_plans: list[DenseGroupSpecificFactorPlan] = []
 
