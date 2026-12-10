@@ -195,8 +195,6 @@ def build_covariance_function(term, model):
                 entry = value[..., i]
                 if isinstance(entry, np.ndarray) and entry.ndim == 0:
                     entry = entry.item()
-                elif isinstance(entry, np.generic):
-                    entry = entry.item()
                 params_level[key] = entry
             covariance_function = create_covariance_function(**params_level)
             output.append(covariance_function)
