@@ -117,6 +117,28 @@ class TestPredictions:
         assert (summary.groupby("length")["choice_dim"].nunique() == 3).all()
         np.testing.assert_allclose(summary.groupby("length")["estimate"].sum(), 1)
 
+    def test_average_by_preserves_response_categories(self, mock_pymc_sample):
+        """Keep all response categories and normalized probabilities after averaging."""
+        # The names "flower_dim" and "upper_body" used to match statistic substrings.
+        data = pd.DataFrame(
+            {
+                "flower": ["red", "blue", "white"] * 2,
+                "upper_body": ["a", "a", "a", "b", "b", "b"],
+            }
+        )
+        model = bmb.Model("flower ~ upper_body", data, family="categorical")
+        idata = model.fit(draws=5, chains=2, random_seed=42)
+
+        summary = predictions(model, idata, average_by="upper_body", prob=None).summary
+
+        assert len(summary) == 6
+        grouped = summary.groupby("upper_body", observed=True)
+        assert grouped["flower_dim"].agg(set).to_dict() == {
+            "a": {"red", "blue", "white"},
+            "b": {"red", "blue", "white"},
+        }
+        np.testing.assert_allclose(grouped["estimate"].sum(), 1)
+
 
 class TestPlotPredictions:
 

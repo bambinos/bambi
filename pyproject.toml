@@ -71,14 +71,8 @@ preview = ["pixi-build"]
 [tool.pixi.pypi-dependencies]
 bambi = { path = ".", editable = true }
 
-[tool.pixi.dependencies]
-# NOTE: Even we get all dependencies we need through installation of Bambi itself
-# Pixi's dual solver runs conda first.
-pytensor = "<3.4.0"
-
 [tool.pixi.constraints]
-# Apply the PyTensor bound before Pixi resolves PyPI dependencies.
-pytensor = ">=3.3.0,<3.4.0"
+pytensor = "<3.4"
 
 ## Dependencies from conda channels
 [tool.pixi.feature.dev.dependencies]
