@@ -30,6 +30,8 @@ class TestNumericResponse(ModelComparison):
         if cls.link == "cloglog":
             slope_scale *= 2.5
             intercept_scale = (2.5**2 + np.dot(np.array([slope_scale]) ** 2, x_mean**2)) ** 0.5
+        else:
+            slope_scale = 1 / np.hypot(x.std(), x.mean())
         coords = {"__obs__": range(len(y))}
         model = pm.Model(coords=coords)
 
@@ -66,7 +68,7 @@ class TestCategoricalSuccess(ModelComparison):
     def make_pymc_model(data):
         y = data["cat2"].eq("b").to_numpy(dtype=int)
         x = data["y2"].to_numpy()
-        slope_scale = 1 / x.std()
+        slope_scale = 1 / np.hypot(x.std(), x.mean())
         x_mean = np.array([x.mean()])
         coords = {"__obs__": range(len(y))}
         model = pm.Model(coords=coords)
@@ -104,7 +106,7 @@ class TestSuccessLevelOrder(ModelComparison):
     def make_pymc_model(data):
         y = data["cat2"].eq("b").to_numpy(dtype=int)
         x = data["y2"].to_numpy()
-        slope_scale = 1 / x.std()
+        slope_scale = 1 / np.hypot(x.std(), x.mean())
         coords = {
             "__obs__": range(len(y)),
             "cat2_dim": ["b", "a"],

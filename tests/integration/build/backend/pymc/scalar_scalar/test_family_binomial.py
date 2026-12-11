@@ -36,7 +36,7 @@ class TestVaryingTrials(ModelComparison):
         y = data["successes"].to_numpy()
         x = data["y2"].to_numpy()
         trials = data["trials"].to_numpy()
-        slope_scale = 1 / x.std()
+        slope_scale = 1 / np.hypot(x.std(), x.mean())
         x_mean = np.array([x.mean()])
         coords = {"__obs__": range(len(y))}
         model = pm.Model(coords=coords)
@@ -46,9 +46,9 @@ class TestVaryingTrials(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             n = pm.Data("trials_data", trials, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1.5), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1.5), shape=())
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = cls.inverse_link(predictor)
             p = pm.Deterministic("p", probability, dims="__obs__")
@@ -94,9 +94,9 @@ class TestCloglogLink(ModelComparison):
             observed = pm.Data("successes_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = cloglog(predictor)
             p = pm.Deterministic("p", probability, dims="__obs__")

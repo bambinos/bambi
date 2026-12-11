@@ -2,9 +2,34 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from pymc.testing import assert_equivalent_model
 from scipy import special, stats
 
 import bambi as bmb
+
+
+@pytest.mark.parametrize("link", ["logit", "probit"])
+@pytest.mark.parametrize("x_mean", [0, 10])
+def test_auxiliary_probability_prior_predictive_is_invariant_to_units(link, x_mean):
+    data = pd.DataFrame({"y": [0, 1, 0, 2], "x": x_mean + np.array([-3.0, -1, 1, 3])})
+    formula = bmb.Formula("y ~ 1", "psi ~ x")
+    models = [
+        bmb.Model(
+            formula,
+            frame,
+            family="zero_inflated_poisson",
+            link={"mu": "log", "psi": link},
+        )
+        for frame in (data, data.assign(x=100 * data["x"]))
+    ]
+
+    probabilities = []
+    for model in models:
+        model.build()
+        prior = model.prior_predictive(draws=500, var_names=["psi"], random_seed=42)
+        probabilities.append(prior.prior["psi"])
+
+    xr.testing.assert_allclose(*probabilities)
 
 
 def test_gaussian_log_likelihood_matches_normal_density(gaussian_draws):
