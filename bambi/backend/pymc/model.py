@@ -156,6 +156,16 @@ class PyMCModel:
 
         build_potentials(self.spec.potentials, model)
 
+        offset_collisions = sorted(
+            f"{label}_offset"
+            for label in model.__bambi_attrs__["offset_terms"]
+            if f"{label}_offset" in model.named_vars
+        )
+        if offset_collisions:
+            raise ValueError(
+                f"Variable names reserved for non-centered offsets: {', '.join(offset_collisions)}."
+            )
+
         self.model = model
 
     def run(
@@ -228,6 +238,12 @@ class PyMCModel:
         random_seed=None,
     ):
         model = self._sampling_model(omit_offsets)
+        if omit_offsets and var_names is not None:
+            offset_names = {
+                f"{label}_offset" for label in self.model.__bambi_attrs__["offset_terms"]
+            }
+            var_names = [name for name in var_names if name not in offset_names]
+
         if prior_only:
             unobserved_rvs_names = []
             flat_rvs = []
@@ -270,12 +286,6 @@ class PyMCModel:
             var_names = pm.util.get_default_varnames(
                 [variable.name for variable in variables], include_transformed=False
             )
-
-        if omit_offsets:
-            offset_names = {
-                f"{label}_offset" for label in self.model.__bambi_attrs__["offset_terms"]
-            }
-            var_names = [name for name in var_names if name not in offset_names]
 
         if omit_group_specific:
             group_specific_var_names = [

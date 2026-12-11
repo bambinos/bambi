@@ -214,6 +214,22 @@ class TestNoncentered:
 
 
 class TestAliases:
+    def test_alias_cannot_shadow_a_noncentered_offset(self, data_random_n100):
+        model = bmb.Model("continuous1 ~ continuous2 + (1|binary_cat)", data_random_n100)
+        model.set_alias({"continuous2": "1|binary_cat_offset"})
+
+        message = r"reserved for non-centered offsets: 1\|binary_cat_offset"
+        with pytest.raises(ValueError, match=message):
+            model.build()
+
+        centered = bmb.Model(
+            "continuous1 ~ continuous2 + (1|binary_cat)", data_random_n100, noncentered=False
+        )
+        centered.set_alias({"continuous2": "1|binary_cat_offset"})
+        centered.build()
+        prior = centered.prior_predictive(draws=2, var_names="1|binary_cat_offset")
+        assert "1|binary_cat_offset" in prior.prior
+
     def test_set_alias(self, data_random_n100):
         """Aliases name the coefficients, group scales, and residual scale in PyMC."""
         formula = "continuous1 ~ continuous2 + (continuous2|categorical1)"
