@@ -6,7 +6,7 @@ import bambi as bmb
 from bambi.backend.pymc.links import logit
 from bambi.backend.pymc.utils import OrderedBeta, make_weighted_distribution
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPriors(ModelComparison):
@@ -154,9 +154,7 @@ class TestModeledCutpoints(ModelComparison):
                 "z": bmb.Prior("Normal", mu=0, sigma=0.25),
             },
         }
-        return bmb.Model(
-            formula, data, family="ordered_beta", priors=priors, center_predictors=False
-        )
+        return bmb.Model(formula, data, family="ordered_beta", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -174,7 +172,7 @@ class TestModeledCutpoints(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
 
@@ -182,14 +180,18 @@ class TestModeledCutpoints(ModelComparison):
 
             cut0_intercept = pm.Normal("cut0_Intercept", np.float64(-1), np.float64(0.75), shape=())
             cut0_slope = pm.Normal("cut0_z", np.float64(0), np.float64(0.5), shape=())
-            cut0_predictor = cut0_intercept + cut0_data * cut0_slope
+            cut0_predictor = centered_linear_predictor(
+                cut0_intercept, cut0_data, cut0_slope, z.mean()
+            )
             cut0 = pm.Deterministic("cut0", cut0_predictor, dims="__obs__")
 
             logdelta_intercept = pm.Normal(
                 "logdelta_Intercept", np.float64(0.3), np.float64(0.5), shape=()
             )
             logdelta_slope = pm.Normal("logdelta_z", np.float64(0), np.float64(0.25), shape=())
-            logdelta_predictor = logdelta_intercept + logdelta_data * logdelta_slope
+            logdelta_predictor = centered_linear_predictor(
+                logdelta_intercept, logdelta_data, logdelta_slope, z.mean()
+            )
             logdelta = pm.Deterministic("logdelta", logdelta_predictor, dims="__obs__")
 
             lower_cut = cut0

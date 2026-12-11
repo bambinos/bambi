@@ -136,11 +136,8 @@ class Model:
         keyed by component name (e.g. `{"mu": True, "sigma": False}`) for per-parameter
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
-    center_predictors : bool, optional
-        If `True` (default), the common predictors are centered using the training column
-        means when the intercept prior supports a centered sampling coordinate. Other
-        intercept priors leave the predictors on their original scale and emit a warning.
-        Intercept priors and returned draws use the original predictor scale.
+    center_predictors : bool, optional, deprecated
+        This argument has no effect. Bambi automatically centers predictors when possible.
     extra_namespace : dict, optional
         Additional user supplied variables with transformations or data to include in the
         environment where the formula is evaluated. Defaults to `None`.
@@ -159,11 +156,19 @@ class Model:
         dropna=False,
         auto_scale=True,
         noncentered=True,
-        center_predictors=True,
+        center_predictors=None,
         extra_namespace=None,
     ):
         if not isinstance(data, pd.DataFrame):
             raise ValueError("'data' must be a pandas DataFrame.")
+
+        if center_predictors is not None:
+            warnings.warn(
+                "'center_predictors' is deprecated and has no effect. Bambi automatically "
+                "centers predictors when possible.",
+                FutureWarning,
+                stacklevel=2,
+            )
 
         # attributes that are set later
         self.parameters = {}
@@ -177,7 +182,6 @@ class Model:
         self.formula = formula
         self.noncentered = noncentered
         self.potentials = potentials
-        self.center_predictors = center_predictors
 
         # Prevent modification of user-suplied priors.
         priors = {} if priors is None else deepcopy(priors)

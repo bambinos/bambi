@@ -12,25 +12,23 @@ from bambi.backend.pymc.utils import (
     CureWeibull,
 )
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
-def reference_predictor(name, mu, sigma, data, values, slope, *, center):
+def reference_predictor(name, mu, sigma, data, values, slope):
     if data.ndim == 1:
         data = data[:, None]
         slope = slope[None]
 
     intercept = pm.Normal(name, np.float64(mu), np.float64(sigma), shape=())
-    if center:
-        mean = np.atleast_1d(values.mean(axis=0))
-        intercept = intercept + pt.sum(mean * slope)
-        data = data - mean
+    mean = np.atleast_1d(values.mean(axis=0))
+    intercept = intercept + pt.sum(mean * slope)
+    data = data - mean
     return intercept + pt.dot(data, slope)
 
 
 class TestExponential(ModelComparison):
     data_fixture = "event_times_with_cure"
-    model_kwargs = {"center_predictors": False}
 
     @classmethod
     def make_bambi_model(cls, data):
@@ -39,14 +37,11 @@ class TestExponential(ModelComparison):
             "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
             "cat2": bmb.Prior("Normal", mu=0, sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="cure_exponential", priors=priors, **cls.model_kwargs
-        )
+        model = bmb.Model(formula, data, family="cure_exponential", priors=priors)
         return model
 
     @classmethod
     def make_pymc_model(cls, data):
-        center = cls.model_kwargs.get("center_predictors", True)
         y = data["y1"].to_numpy()
         contrast = data["cat2"].eq("b").to_numpy(dtype=float)[:, None]
         dim = "cat2_dim_reduced"
@@ -58,9 +53,7 @@ class TestExponential(ModelComparison):
             contrast_data = pm.Data("cat2_data", contrast, dims=("__obs__", dim))
 
             slope = pm.Normal("cat2", np.zeros(1), np.full(1, 0.5), dims=dim)
-            predictor = reference_predictor(
-                "Intercept", 0, 1, contrast_data, contrast, slope, center=center
-            )
+            predictor = reference_predictor("Intercept", 0, 1, contrast_data, contrast, slope)
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
@@ -73,13 +66,8 @@ class TestExponential(ModelComparison):
         return model
 
 
-class TestExponentialCentered(TestExponential):
-    model_kwargs = {}
-
-
 class TestExponentialCensored(ModelComparison):
     data_fixture = "right_censored_times"
-    model_kwargs = {"center_predictors": False}
     link = {"mu": "log", "cure": "logit"}
     inverse_link = staticmethod(logit)
 
@@ -100,13 +88,11 @@ class TestExponentialCensored(ModelComparison):
             family="cure_exponential",
             link=cls.link,
             priors=priors,
-            **cls.model_kwargs,
         )
         return model
 
     @classmethod
     def make_pymc_model(cls, data):
-        center = cls.model_kwargs.get("center_predictors", True)
         y = data["y1"].to_numpy()
         x = data["y2"].to_numpy()
         z = data["y3"].to_numpy()
@@ -121,13 +107,13 @@ class TestExponentialCensored(ModelComparison):
             status_data = pm.Data("status_data", status, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope, center=center)
+            predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope)
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
             cure_slope = pm.Normal("cure_y3", np.float64(0), np.float64(0.75), shape=())
             cure_predictor = reference_predictor(
-                "cure_Intercept", -0.4, 1, cure_data, z, cure_slope, center=center
+                "cure_Intercept", -0.4, 1, cure_data, z, cure_slope
             )
             probability = cls.inverse_link(cure_predictor)
             cure = pm.Deterministic("cure", probability, dims="__obs__")
@@ -142,11 +128,7 @@ class TestExponentialCensored(ModelComparison):
         return model
 
 
-class TestExponentialCenteredCensored(TestExponentialCensored):
-    model_kwargs = {}
-
-
-class TestExponentialProbit(TestExponentialCenteredCensored):
+class TestExponentialProbit(TestExponentialCensored):
     link = {"mu": "log", "cure": "probit"}
     inverse_link = staticmethod(probit)
 
@@ -162,9 +144,7 @@ class TestExponentialFixedCure(ModelComparison):
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
             "cure": 0.35,
         }
-        model = bmb.Model(
-            formula, data, family="cure_exponential", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_exponential", priors=priors)
         return model
 
     @staticmethod
@@ -180,7 +160,7 @@ class TestExponentialFixedCure(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
@@ -203,9 +183,7 @@ class TestGamma(ModelComparison):
             "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="cure_gamma", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_gamma", priors=priors)
         return model
 
     @staticmethod
@@ -221,7 +199,7 @@ class TestGamma(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
@@ -237,7 +215,6 @@ class TestGamma(ModelComparison):
 
 class TestGammaCensored(ModelComparison):
     data_fixture = "right_censored_times"
-    model_kwargs = {"center_predictors": False}
     link = {"mu": "log", "alpha": "log", "cure": "logit"}
     inverse_link = staticmethod(logit)
 
@@ -256,14 +233,11 @@ class TestGammaCensored(ModelComparison):
                 "cat4": bmb.Prior("Normal", mu=0, sigma=0.75),
             },
         }
-        model = bmb.Model(
-            formula, data, family="cure_gamma", link=cls.link, priors=priors, **cls.model_kwargs
-        )
+        model = bmb.Model(formula, data, family="cure_gamma", link=cls.link, priors=priors)
         return model
 
     @classmethod
     def make_pymc_model(cls, data):
-        center = cls.model_kwargs.get("center_predictors", True)
         y = data["y1"].to_numpy()
         x = data["y2"].to_numpy()
         status = data["status"].eq("right").to_numpy(dtype=float)
@@ -282,13 +256,13 @@ class TestGammaCensored(ModelComparison):
             cure_data = pm.Data("cure_cat4_data", contrasts, dims=("__obs__", dim))
 
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope, center=center)
+            predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope)
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
             alpha_slope = pm.Normal("alpha_y3", np.float64(0), np.float64(0.25), shape=())
             alpha_predictor = reference_predictor(
-                "alpha_Intercept", 0.25, 0.5, alpha_data, z, alpha_slope, center=center
+                "alpha_Intercept", 0.25, 0.5, alpha_data, z, alpha_slope
             )
             alpha_value = pt.exp(alpha_predictor)
             alpha = pm.Deterministic("alpha", alpha_value, dims="__obs__")
@@ -297,7 +271,7 @@ class TestGammaCensored(ModelComparison):
                 "cure_cat4", np.zeros(len(levels)), np.full(len(levels), 0.75), dims=dim
             )
             cure_predictor = reference_predictor(
-                "cure_Intercept", -0.4, 1, cure_data, contrasts, cure_slope, center=center
+                "cure_Intercept", -0.4, 1, cure_data, contrasts, cure_slope
             )
             probability = cls.inverse_link(cure_predictor)
             cure = pm.Deterministic("cure", probability, dims="__obs__")
@@ -312,11 +286,7 @@ class TestGammaCensored(ModelComparison):
         return model
 
 
-class TestGammaCentered(TestGammaCensored):
-    model_kwargs = {}
-
-
-class TestGammaCloglog(TestGammaCentered):
+class TestGammaCloglog(TestGammaCensored):
     link = {"mu": "log", "alpha": "log", "cure": "cloglog"}
     inverse_link = staticmethod(cloglog)
 
@@ -333,9 +303,7 @@ class TestGammaFixed(ModelComparison):
             "alpha": 2.5,
             "cure": 0.35,
         }
-        model = bmb.Model(
-            formula, data, family="cure_gamma", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_gamma", priors=priors)
         return model
 
     @staticmethod
@@ -351,7 +319,7 @@ class TestGammaFixed(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
@@ -375,9 +343,7 @@ class TestLogNormal(ModelComparison):
             "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="cure_lognormal", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_lognormal", priors=priors)
         return model
 
     @staticmethod
@@ -393,7 +359,7 @@ class TestLogNormal(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             sigma = pm.HalfNormal("sigma", sigma=np.float64(1), shape=())
@@ -406,7 +372,6 @@ class TestLogNormal(ModelComparison):
 
 class TestLogNormalCensored(ModelComparison):
     data_fixture = "right_censored_times"
-    model_kwargs = {"center_predictors": False}
     link = {"mu": "identity", "sigma": "log", "cure": "logit"}
     inverse_link = staticmethod(pt.exp)
 
@@ -422,14 +387,11 @@ class TestLogNormalCensored(ModelComparison):
             },
             "cure": 0.35,
         }
-        model = bmb.Model(
-            formula, data, family="cure_lognormal", link=cls.link, priors=priors, **cls.model_kwargs
-        )
+        model = bmb.Model(formula, data, family="cure_lognormal", link=cls.link, priors=priors)
         return model
 
     @classmethod
     def make_pymc_model(cls, data):
-        center = cls.model_kwargs.get("center_predictors", True)
         y = data["y1"].to_numpy()
         x = data["y2"].to_numpy()
         status = data["status"].eq("right").to_numpy(dtype=float)
@@ -444,14 +406,14 @@ class TestLogNormalCensored(ModelComparison):
             sigma_data = pm.Data("sigma_y3_data", z, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope, center=center)
+            predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope)
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             cure = pm.Data("cure", 0.35)
 
             sigma_slope = pm.Normal("sigma_y3", np.float64(0), np.float64(0.25), shape=())
             sigma_predictor = reference_predictor(
-                "sigma_Intercept", 0.25, 0.5, sigma_data, z, sigma_slope, center=center
+                "sigma_Intercept", 0.25, 0.5, sigma_data, z, sigma_slope
             )
             sigma_value = cls.inverse_link(sigma_predictor)
             sigma = pm.Deterministic("sigma", sigma_value, dims="__obs__")
@@ -464,11 +426,7 @@ class TestLogNormalCensored(ModelComparison):
         return model
 
 
-class TestLogNormalCentered(TestLogNormalCensored):
-    model_kwargs = {}
-
-
-class TestLogNormalSoftplus(TestLogNormalCentered):
+class TestLogNormalSoftplus(TestLogNormalCensored):
     link = {"mu": "identity", "sigma": "logexpm1", "cure": "logit"}
     inverse_link = staticmethod(pt.softplus)
 
@@ -483,9 +441,7 @@ class TestLogLogistic(ModelComparison):
             "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="cure_loglogistic", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_loglogistic", priors=priors)
         return model
 
     @staticmethod
@@ -501,7 +457,7 @@ class TestLogLogistic(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             alpha = pm.HalfNormal("alpha", sigma=np.float64(1), shape=())
@@ -535,7 +491,6 @@ class TestLogLogisticCensored(ModelComparison):
             family="cure_loglogistic",
             link=cls.link,
             priors=priors,
-            center_predictors=False,
         )
         return model
 
@@ -556,14 +511,16 @@ class TestLogLogisticCensored(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             alpha = pm.Data("alpha", 0.7)
 
             cure_intercept = pm.Normal("cure_Intercept", np.float64(-0.4), np.float64(1), shape=())
             cure_slope = pm.Normal("cure_y3", np.float64(0), np.float64(0.75), shape=())
-            cure_predictor = cure_intercept + cure_data * cure_slope
+            cure_predictor = centered_linear_predictor(
+                cure_intercept, cure_data, cure_slope, z.mean()
+            )
             probability = cls.inverse_link(cure_predictor)
             cure = pm.Deterministic("cure", probability, dims="__obs__")
 
@@ -590,9 +547,7 @@ class TestWeibull(ModelComparison):
             "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="cure_weibull", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_weibull", priors=priors)
         return model
 
     @staticmethod
@@ -608,7 +563,7 @@ class TestWeibull(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
@@ -649,7 +604,6 @@ class TestWeibullCensored(ModelComparison):
             family="cure_weibull",
             link=cls.link,
             priors=priors,
-            center_predictors=False,
         )
         return model
 
@@ -671,7 +625,7 @@ class TestWeibullCensored(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
@@ -679,13 +633,17 @@ class TestWeibullCensored(ModelComparison):
                 "alpha_Intercept", np.float64(0.25), np.float64(0.5), shape=()
             )
             alpha_slope = pm.Normal("alpha_y3", np.float64(0), np.float64(0.25), shape=())
-            alpha_predictor = alpha_intercept + alpha_data * alpha_slope
+            alpha_predictor = centered_linear_predictor(
+                alpha_intercept, alpha_data, alpha_slope, z.mean()
+            )
             alpha_value = pt.exp(alpha_predictor)
             alpha = pm.Deterministic("alpha", alpha_value, dims="__obs__")
 
             cure_intercept = pm.Normal("cure_Intercept", np.float64(-0.4), np.float64(1), shape=())
             cure_slope = pm.Normal("cure_y3", np.float64(0), np.float64(0.75), shape=())
-            cure_predictor = cure_intercept + cure_data * cure_slope
+            cure_predictor = centered_linear_predictor(
+                cure_intercept, cure_data, cure_slope, z.mean()
+            )
             probability = cls.inverse_link(cure_predictor)
             cure = pm.Deterministic("cure", probability, dims="__obs__")
 
@@ -715,9 +673,7 @@ class TestWeibullPH(ModelComparison):
             "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="cure_weibull_ph", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="cure_weibull_ph", priors=priors)
         return model
 
     @staticmethod
@@ -733,7 +689,7 @@ class TestWeibullPH(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             lam_value = pt.exp(predictor)
             lam = pm.Deterministic("lam", lam_value, dims="__obs__")
 
@@ -770,7 +726,6 @@ class TestWeibullPHCensored(ModelComparison):
             family="cure_weibull_ph",
             link=cls.link,
             priors=priors,
-            center_predictors=False,
         )
         return model
 
@@ -791,7 +746,7 @@ class TestWeibullPHCensored(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             lam_value = cls.inverse_link(predictor)
             lam = pm.Deterministic("lam", lam_value, dims="__obs__")
 
@@ -799,7 +754,9 @@ class TestWeibullPHCensored(ModelComparison):
 
             cure_intercept = pm.Normal("cure_Intercept", np.float64(-0.4), np.float64(1), shape=())
             cure_slope = pm.Normal("cure_y3", np.float64(0), np.float64(0.75), shape=())
-            cure_predictor = cure_intercept + cure_data * cure_slope
+            cure_predictor = centered_linear_predictor(
+                cure_intercept, cure_data, cure_slope, z.mean()
+            )
             probability = logit(cure_predictor)
             cure = pm.Deterministic("cure", probability, dims="__obs__")
 

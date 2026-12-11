@@ -1,5 +1,6 @@
 import numpy as np
 import pymc as pm
+import pytensor.tensor as pt
 from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph, model_potential
 from pymc.testing import assert_equivalent_model
@@ -7,6 +8,11 @@ from pytensor.graph.rewriting.utils import rewrite_graph
 
 from bambi.backend.pymc.dist import unwrap_centered_distributions
 from bambi.backend.pymc.utils import loc_scale_transform
+
+
+def centered_linear_predictor(intercept, data, slope, mean):
+    mean = np.atleast_1d(mean)
+    return pt.add(intercept, pt.sum(mean * slope[None]), pt.dot(data[:, None] - mean, slope[None]))
 
 
 def noncentered_normal(name, sigma, *, dims):

@@ -4,7 +4,7 @@ import pytensor.tensor as pt
 
 import bambi as bmb
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPriors(ModelComparison):
@@ -121,9 +121,7 @@ class TestModeledScale(ModelComparison):
             },
             "kappa": 1.5,
         }
-        model = bmb.Model(
-            formula, data, family="asymmetriclaplace", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="asymmetriclaplace", priors=priors)
         return model
 
     @staticmethod
@@ -141,12 +139,12 @@ class TestModeledScale(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             b_intercept = pm.Normal("b_Intercept", np.float64(0), np.float64(0.5), shape=())
             b_slope = pm.Normal("b_y3", np.float64(0), np.float64(0.25), shape=())
-            b_predictor = b_intercept + z_data * b_slope
+            b_predictor = centered_linear_predictor(b_intercept, z_data, b_slope, z.mean())
             b_value = pt.exp(b_predictor)
             b = pm.Deterministic("b", b_value, dims="__obs__")
             kappa = pm.Data("kappa", 1.5)

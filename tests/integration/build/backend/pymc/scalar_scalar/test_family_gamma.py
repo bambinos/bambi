@@ -17,7 +17,7 @@ class TestInverseLink(ModelComparison):
             "Intercept": bmb.Prior("HalfNormal", sigma=1),
             "n1": bmb.Prior("HalfNormal", sigma=0.5),
         }
-        return bmb.Model(formula, data, family="gamma", priors=priors, center_predictors=False)
+        return bmb.Model(formula, data, family="gamma", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):

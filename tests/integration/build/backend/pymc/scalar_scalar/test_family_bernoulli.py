@@ -7,7 +7,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import cloglog, logit, probit
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestNumericResponse(ModelComparison):
@@ -100,7 +100,7 @@ class TestSuccessLevelOrder(ModelComparison):
 
     @staticmethod
     def make_bambi_model(data):
-        return bmb.Model("cat2 ~ y2", data, family="bernoulli", center_predictors=False)
+        return bmb.Model("cat2 ~ y2", data, family="bernoulli")
 
     @staticmethod
     def make_pymc_model(data):
@@ -120,7 +120,7 @@ class TestSuccessLevelOrder(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1.5), shape=())
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             probability = logit(predictor)
             p = pm.Deterministic("p", probability, dims="__obs__")
 

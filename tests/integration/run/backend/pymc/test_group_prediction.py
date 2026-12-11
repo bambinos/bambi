@@ -330,14 +330,14 @@ def test_dense_and_sparse_groups_agree_out_of_sample(sleepstudy, monkeypatch):
     formula = "Reaction ~ Days + (1 + Days | Subject)"
 
     monkeypatch.setattr(bmb.config, "SPARSE_DOT", False)
-    dense = bmb.Model(formula, sleepstudy, center_predictors=False)
+    dense = bmb.Model(formula, sleepstudy)
     dense.build()
 
     prior = dense.prior_predictive(draws=4, random_seed=42)
     idata = xr.DataTree.from_dict({"posterior": prior["prior"].dataset})
 
     monkeypatch.setattr(bmb.config, "SPARSE_DOT", True)
-    sparse = bmb.Model(formula, sleepstudy, center_predictors=False)
+    sparse = bmb.Model(formula, sleepstudy)
     sparse.build()
 
     # Predict on multiple observations from every subject.

@@ -119,7 +119,6 @@ class TestIdentityLink(ModelComparison):
             family="poisson",
             link="identity",
             priors=priors,
-            center_predictors=False,
         )
 
     @staticmethod

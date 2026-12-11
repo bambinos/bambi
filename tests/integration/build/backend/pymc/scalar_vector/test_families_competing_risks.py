@@ -320,7 +320,7 @@ class TestWeibullPH(ModelComparison):
             "age_decades": bmb.Prior("Normal", mu=0, sigma=0.5),
             "alpha": {"Intercept": bmb.Prior("Normal", mu=0, sigma=0.5)},
         }
-        return bmb.Model(formula, data, family="weibull_ph", priors=priors, center_predictors=False)
+        return bmb.Model(formula, data, family="weibull_ph", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -344,7 +344,9 @@ class TestWeibullPH(ModelComparison):
             )
             dims = ("__obs__", "cause_dim")
             shape = tuple(model.dim_lengths[dim] for dim in dims)
-            predictor = intercept + pt.dot(age_data[:, None], slope[None, :])
+            age_mean = np.array([age.mean()])
+            intercept = intercept + pt.dot(age_mean, slope[None, :])
+            predictor = intercept + pt.dot(age_data[:, None] - age_mean, slope[None, :])
             lam = pm.Deterministic("lam", pt.exp(pt.broadcast_to(predictor, shape)), dims=dims)
             shape_predictor = pt.broadcast_to(shape_intercept[None, :], shape)
             alpha = pm.Deterministic("alpha", pt.exp(shape_predictor), dims=dims)

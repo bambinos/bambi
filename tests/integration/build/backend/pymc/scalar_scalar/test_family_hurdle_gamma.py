@@ -5,7 +5,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import logit, probit
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPriors(ModelComparison):
@@ -137,9 +137,7 @@ class TestFixedShape(ModelComparison):
             "alpha": 2.5,
             "psi": 0.65,
         }
-        return bmb.Model(
-            formula, data, family="hurdle_gamma", priors=priors, center_predictors=False
-        )
+        return bmb.Model(formula, data, family="hurdle_gamma", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -154,7 +152,7 @@ class TestFixedShape(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 

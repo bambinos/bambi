@@ -24,7 +24,7 @@ class TestTerms:
                 "h": np.tile(["a", "b", "c"], 8),
             }
         )
-        model = bmb.Model("y ~ g + (g|h)", data, center_predictors=False)
+        model = bmb.Model("y ~ g + (g|h)", data)
         model.build()
         pm_model = model.backend.model
         coefficients = {
@@ -77,7 +77,6 @@ class TestPriors:
             data_random_n100,
             priors={target: prior},
             noncentered=False,
-            center_predictors=False,
         )
 
         model.build()
@@ -94,7 +93,6 @@ class TestPriors:
             data_random_n100,
             priors={"sigma": prior},
             noncentered=False,
-            center_predictors=False,
         )
 
         model.build()
@@ -115,7 +113,6 @@ class TestPriors:
             data_random_n100,
             priors={"1|categorical1": prior},
             noncentered=False,
-            center_predictors=False,
         )
 
         model.build()

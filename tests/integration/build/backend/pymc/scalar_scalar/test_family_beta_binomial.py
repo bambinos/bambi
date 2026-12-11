@@ -5,7 +5,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import logit, probit
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPrecisionPrior(ModelComparison):
@@ -119,9 +119,7 @@ class TestModeledPrecision(ModelComparison):
                 "y3": bmb.Prior("Normal", mu=0, sigma=0.25),
             },
         }
-        return bmb.Model(
-            formula, data, family="beta_binomial", priors=priors, center_predictors=False
-        )
+        return bmb.Model(formula, data, family="beta_binomial", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -140,12 +138,14 @@ class TestModeledPrecision(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
             kappa_intercept = pm.Normal("kappa_Intercept", np.float64(0), np.float64(0.5), shape=())
             kappa_slope = pm.Normal("kappa_y3", np.float64(0), np.float64(0.25), shape=())
-            kappa_predictor = kappa_intercept + z_data * kappa_slope
+            kappa_predictor = centered_linear_predictor(
+                kappa_intercept, z_data, kappa_slope, z.mean()
+            )
             kappa_value = pt.exp(kappa_predictor)
             kappa = pm.Deterministic("kappa", kappa_value, dims="__obs__")
 

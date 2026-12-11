@@ -67,7 +67,7 @@ def grouped_backend_with_posterior(request, monkeypatch):
     data = pd.DataFrame({"y": [0.0, 1.0, 2.0], "g": ["a", "b", "a"]})
     design = design_matrices("y ~ 1 + (1 | g)", data)
     family = get_builtin_family("gaussian")
-    spec = SimpleNamespace(center_predictors=True, noncentered=True)
+    spec = SimpleNamespace(noncentered=True)
     parameter = ConditionalParameter(
         "mu",
         design,

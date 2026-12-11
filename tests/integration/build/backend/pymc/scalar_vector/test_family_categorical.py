@@ -250,9 +250,7 @@ class TestCommonGroupSlopes(ModelComparison):
 
     @staticmethod
     def make_bambi_model(data):
-        return bmb.Model(
-            "y ~ x + (1 + x | site)", data, family="categorical", center_predictors=False
-        )
+        return bmb.Model("y ~ x + (1 + x | site)", data, family="categorical")
 
     @staticmethod
     def make_pymc_model(data):
@@ -287,7 +285,9 @@ class TestCommonGroupSlopes(ModelComparison):
             site_slopes = noncentered_normal("x|site", site_slope_sd, dims=site_dims)
 
             covariate = x_data[:, None]
-            common_effect = intercept[None, :] + pt.dot(covariate, slope[None, :])
+            x_mean = np.array([x.mean()])
+            intercept = intercept + pt.dot(x_mean, slope[None, :])
+            common_effect = intercept[None, :] + pt.dot(covariate - x_mean, slope[None, :])
             group_effect = site_intercepts[site] + site_slopes[site] * covariate
             logits = common_effect + group_effect
             probability = categorical_probabilities(logits, model)
@@ -397,7 +397,6 @@ class TestNestedIntercepts(ModelComparison):
             "y ~ x + (1 | site) + (1 | site:item)",
             data,
             family="categorical",
-            center_predictors=False,
         )
 
     @staticmethod
@@ -432,7 +431,9 @@ class TestNestedIntercepts(ModelComparison):
 
             flat_items = item_intercepts.reshape((-1, item_intercepts.shape[-1]))
             group_effect = site_intercepts[site] + flat_items[site_item]
-            common_effect = intercept[None, :] + pt.dot(x_data[:, None], slope[None, :])
+            x_mean = np.array([x.mean()])
+            intercept = intercept + pt.dot(x_mean, slope[None, :])
+            common_effect = intercept[None, :] + pt.dot(x_data[:, None] - x_mean, slope[None, :])
             logits = common_effect + group_effect
             probability = categorical_probabilities(logits, model)
             p = pm.Deterministic("p", probability, dims=("__obs__", "y_dim"))
@@ -523,9 +524,7 @@ class TestNonlinearOffset(ModelComparison):
                 "1|site": bmb.Prior("Normal", mu=0, sigma=bmb.Prior("HalfNormal", sigma=0.7)),
             },
         }
-        return bmb.Model(
-            formula, data, family="categorical", priors=priors, center_predictors=False
-        )
+        return bmb.Model(formula, data, family="categorical", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -554,7 +553,9 @@ class TestNonlinearOffset(ModelComparison):
 
             z_slope = pm.Normal("z", zero, np.full(n_contrasts, 0.6), dims=contrast)
             intercept = pm.Normal("Intercept", zero, np.full(n_contrasts, 1.2), dims=contrast)
-            common_effect = intercept[None, :] + pt.dot(z_data[:, None], z_slope[None, :])
+            z_mean = np.array([z.mean()])
+            intercept = intercept + pt.dot(z_mean, z_slope[None, :])
+            common_effect = intercept[None, :] + pt.dot(z_data[:, None] - z_mean, z_slope[None, :])
             additive_predictor = common_effect + offset[:, None]
             n_obs = model.dim_lengths["__obs__"]
             n_logits = model.dim_lengths[contrast]

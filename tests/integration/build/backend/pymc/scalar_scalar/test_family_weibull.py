@@ -4,7 +4,7 @@ import pytensor.tensor as pt
 
 import bambi as bmb
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestMeanToScale(ModelComparison):
@@ -113,7 +113,7 @@ class TestModeledShape(ModelComparison):
                 "y3": bmb.Prior("Normal", mu=0, sigma=0.25),
             },
         }
-        return bmb.Model(formula, data, family="weibull", priors=priors, center_predictors=False)
+        return bmb.Model(formula, data, family="weibull", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -130,13 +130,15 @@ class TestModeledShape(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
             alpha_intercept = pm.Normal("alpha_Intercept", np.float64(0), np.float64(0.5), shape=())
             alpha_slope = pm.Normal("alpha_y3", np.float64(0), np.float64(0.25), shape=())
-            alpha_predictor = alpha_intercept + z_data * alpha_slope
+            alpha_predictor = centered_linear_predictor(
+                alpha_intercept, z_data, alpha_slope, z.mean()
+            )
             alpha_value = pt.exp(alpha_predictor)
             alpha = pm.Deterministic("alpha", alpha_value, dims="__obs__")
 

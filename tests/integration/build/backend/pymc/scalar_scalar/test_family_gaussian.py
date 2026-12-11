@@ -11,7 +11,11 @@ from scipy.sparse import csr_matrix
 import bambi as bmb
 from bambi.backend.pymc.utils import make_weighted_distribution
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison, noncentered_normal
+from tests.integration.build.backend.pymc.helpers import (
+    ModelComparison,
+    centered_linear_predictor,
+    noncentered_normal,
+)
 
 from bambi.transformations import CCSpline, CRSpline, HSGP, TPSpline, censored
 
@@ -1318,7 +1322,7 @@ class TestDistributionalScale(ModelComparison):
                 "x": bmb.Prior("Normal", mu=0, sigma=0.25),
             },
         }
-        model = bmb.Model(formula, data, family="gaussian", priors=priors, center_predictors=False)
+        model = bmb.Model(formula, data, family="gaussian", priors=priors)
         return model
 
     @staticmethod
@@ -1341,7 +1345,9 @@ class TestDistributionalScale(ModelComparison):
 
             mu_value = pt.broadcast_to(intercept[None], (n_obs,))
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
-            sigma_value = pt.exp(scale_intercept + x * scale_slope)
+            sigma_value = pt.exp(
+                centered_linear_predictor(scale_intercept, x, scale_slope, x_values.mean())
+            )
             sigma = pm.Deterministic("sigma", sigma_value, dims="__obs__")
 
             pm.Normal("y", mu=mu, sigma=sigma, observed=y, dims="__obs__")
@@ -3789,9 +3795,7 @@ class TestWeightedNonlinearMissing(ModelComparison):
             "b": bmb.Prior("Normal", mu=0, sigma=2),
             "sigma": bmb.Prior("HalfNormal", sigma=1),
         }
-        return bmb.Model(
-            formula, data, family="gaussian", priors=priors, center_predictors=False, dropna=True
-        )
+        return bmb.Model(formula, data, family="gaussian", priors=priors, dropna=True)
 
     @staticmethod
     def make_pymc_model(data):
@@ -3815,7 +3819,7 @@ class TestWeightedNonlinearMissing(ModelComparison):
             b = pm.Normal("b", np.float64(0), np.float64(2), shape=())
 
             # Bambi adds the empty additive predictor of the nonlinear parameter.
-            a_value = intercept + z_data * slope + 0
+            a_value = centered_linear_predictor(intercept, z_data, slope, z.mean()) + 0
             a = pm.Deterministic("a", a_value, dims="__obs__")
             mu_value = pt.broadcast_to(a + b * x_data, (n_obs,))
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")

@@ -113,13 +113,11 @@ def build_additive_predictor(
     """Build the sum of formula terms before applying a parameter's inverse link."""
     parameter = parameter_info.parameter
     value = 0
-    center_predictors = parameter.intercept_term and parameter.center_predictors
 
     if parameter_info.common_terms or parameter.intercept_term:
         value += _build_common_and_intercept(
             common_terms=parameter_info.common_terms,
             intercept_term=parameter.intercept_term,
-            center=center_predictors,
             param_spec=param_spec,
             model=model,
         )
@@ -179,7 +177,6 @@ def _build_offset_terms(offset_terms: tuple[CommonTermInfo, ...], model: pm.Mode
 def _build_common_and_intercept(
     common_terms: tuple[CommonTermInfo, ...],
     intercept_term: CommonTerm | None,
-    center: bool,
     param_spec: ParamSpec,
     model: pm.Model,
 ) -> pt.Variable:
@@ -199,7 +196,7 @@ def _build_common_and_intercept(
         for term_info in common_terms:
             data, param = build_common_term(term_info, param_spec, model)
             data_list.append(_ensure_2d(data))
-            if center:
+            if intercept_term:
                 training_data = np.asarray(term_info.term.data, dtype=pytensor.config.floatX)
                 training_columns.append(training_data.reshape((len(training_data), -1)))
             param_list.append(ensure_ndim(param))
@@ -207,7 +204,7 @@ def _build_common_and_intercept(
         params = pt.concatenate(param_list, axis=0)  # (p, ) or (p, K)
         data = pt.concatenate(data_list, axis=1)  # (n, p)
 
-        if center:
+        if intercept_term:
             # Keep the training mean fixed for out-of-sample predictions.
             data_mean = np.concatenate(training_columns, axis=1).mean(axis=0)
 

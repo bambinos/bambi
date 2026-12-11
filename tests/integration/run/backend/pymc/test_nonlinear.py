@@ -29,7 +29,7 @@ def golf_model():
         "p_distance ~ 1 + distance",
         nlpars=("p_angle", "p_distance", "sigma_y"),
     )
-    model = bmb.Model(formula, data, center_predictors=False)
+    model = bmb.Model(formula, data)
     model.build()
     return model
 
@@ -90,7 +90,7 @@ def test_intermediate_parameter_is_filtered_from_prior_and_posterior(mock_pymc_s
         }
     )
     formula = bmb.Formula("y ~ a * x", "a ~ b + 1", nlpars=("a", "b"))
-    model = bmb.Model(formula, data, center_predictors=False)
+    model = bmb.Model(formula, data)
     model.build()
 
     prior = model.backend.prior_predictive(draws=5, prior_only=True, random_seed=123)
@@ -175,7 +175,7 @@ def test_nonlinear_parameter_offset_prediction(out_of_sample):
         "a ~ 1 + z + offset(exposure)",
         nlpars=("a",),
     )
-    model = bmb.Model(formula, data, center_predictors=False)
+    model = bmb.Model(formula, data)
     model.build()
 
     dims = ("chain", "draw")
@@ -313,7 +313,6 @@ def test_nonlinear_aliases_and_covariates_survive_rebuild(decay_data):
         bmb.Formula("y ~ a*x", "a ~ 1 + z", nlpars=("a",)),
         decay_data,
         priors={"sigma": 1},
-        center_predictors=False,
     )
     model.build()
     model.set_alias(
@@ -474,7 +473,6 @@ def test_nonlinear_coefficient_feeds_scalar_and_vector_likelihood_parameters():
         formula,
         data,
         family=family,
-        center_predictors=False,
     )
     model.build()
 

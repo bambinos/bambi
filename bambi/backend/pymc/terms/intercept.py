@@ -1,5 +1,3 @@
-import warnings
-
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
@@ -35,12 +33,6 @@ def build_intercept_term(
 
         centered_dist = CENTERED_DISTRIBUTIONS.get(dist) if isinstance(dist, type) else None
         if centered_dist is None:
-            warnings.warn(
-                f"The {term.prior.name} prior for {term.label!r} cannot use a centered sampling "
-                "coordinate. Predictors use their original scale.",
-                UserWarning,
-                stacklevel=2,
-            )
             return dist(term.label, **kwargs, dims=dims), False
 
         if common_params.ndim == 1:

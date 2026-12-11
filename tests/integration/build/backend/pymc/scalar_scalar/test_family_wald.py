@@ -20,9 +20,7 @@ class TestInverseSquaredLink(ModelComparison):
             "Intercept": bmb.Prior("HalfNormal", sigma=1),
             "n1": bmb.Prior("HalfNormal", sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="wald", link=cls.link, priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="wald", link=cls.link, priors=priors)
         return model
 
     @classmethod
