@@ -1,3 +1,4 @@
+from copy import deepcopy
 import textwrap
 
 import pytensor
@@ -13,7 +14,7 @@ class Prior:
         Name of prior distribution. Must be the name of a PyMC distribution
         (e.g., `"Normal"`, `"Bernoulli"`, etc.)
     auto_scale : bool, optional
-        Whether to adjust the parameters of the prior or use them as passed. Default to `True`.
+        Whether to adjust the parameters of the prior or use them as passed. Defaults to `True`.
     dist : pymc.Distribution or callable or None, optional
         A callable that returns a valid PyMC distribution. The signature must contain `name`,
         `dims`, and `shape`, as well as its own keyworded arguments.
@@ -27,28 +28,35 @@ class Prior:
     def __init__(self, name, auto_scale=True, dist=None, noncentered=None, **kwargs):
         self.name = name
         self.auto_scale = auto_scale
-        self.args = {}
-        self.update(**kwargs)
+        self.args = _normalize_args(kwargs)
         self.dist = dist
         self.noncentered = noncentered
 
-    def update(self, **kwargs):
-        """Update the arguments of the prior with additional arguments
+    def update(self, *, inplace=True, **kwargs):
+        """Update the arguments of the prior.
 
         Parameters
         ----------
+        inplace : bool, optional
+            Update this prior when `True` (default). When `False`, update a deep copy.
         kwargs : dict
-            Optional keyword arguments to add to prior args.
+            Distribution arguments to add or replace.
+
+        Returns
+        -------
+        Prior or None
+            The updated copy when `inplace=False`. Returns `None` when updated in place.
+
+        Examples
+        --------
+        >>> prior = Prior("Normal", mu=0, sigma=1)
+        >>> wider_prior = prior.update(sigma=2, inplace=False)
+        >>> print(wider_prior)
+        Normal(mu: 0, sigma: 2)
         """
-        # The backend expects numpy arrays, so make sure all numeric values are represented as such.
-        kwargs_ = {}
-        for key, value in kwargs.items():
-            if isinstance(value, (int, float)):
-                value = np.array(value, dtype=pytensor.config.floatX)
-            elif isinstance(value, np.ndarray):
-                value = value.astype(pytensor.config.floatX)
-            kwargs_[key] = value
-        self.args.update(kwargs_)
+        prior = self if inplace else deepcopy(self)
+        prior.args.update(_normalize_args(kwargs))
+        return None if inplace else prior
 
     def __eq__(self, other):
         if self is other:
@@ -139,6 +147,18 @@ class Prior:
             args.append(f"{name}={argument}")
 
         return f"{type(self).__name__}({', '.join(args)})"
+
+
+def _normalize_args(kwargs):
+    # The backend expects numeric arguments as NumPy arrays.
+    args = {}
+    for key, value in kwargs.items():
+        if isinstance(value, (int, float)):
+            value = np.array(value, dtype=pytensor.config.floatX)
+        elif isinstance(value, np.ndarray):
+            value = value.astype(pytensor.config.floatX)
+        args[key] = value
+    return args
 
 
 def _args_equal(value, other):
