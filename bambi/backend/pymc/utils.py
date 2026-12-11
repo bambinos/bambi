@@ -454,6 +454,13 @@ MAPPING = {
     "ZeroOneInflatedBeta": ZeroOneInflatedBeta,
 }
 
+# Prior arguments that parameterize global (un-indexed) random variables and must not
+# be broadcast to the coefficient shape.
+GLOBAL_PRIOR_ARGS = {
+    "Horseshoe": frozenset({"tau_nu"}),
+    "RegularizedHorseshoe": frozenset({"tau_nu", "tau_sigma", "slab_nu", "slab_scale"}),
+}
+
 INVERSE_LINKS = {
     "cloglog": cloglog,
     "identity": identity,
