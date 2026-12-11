@@ -34,10 +34,13 @@ class TestDispersionPrior(ModelComparison):
             observed = pm.Data("n1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
-            predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
+            predictor = pt.add(
+                intercept,
+                pt.sum(x_mean * slope[None]),
+                pt.dot(x_data[:, None] - x_mean, slope[None]),
+            )
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
             alpha = pm.HalfCauchy("alpha", beta=np.float64(1), shape=())
@@ -76,10 +79,13 @@ class TestFixedDispersion(ModelComparison):
             observed = pm.Data("n1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
-            predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
+            predictor = pt.add(
+                intercept,
+                pt.sum(x_mean * slope[None]),
+                pt.dot(x_data[:, None] - x_mean, slope[None]),
+            )
             mean = cls.inverse_link(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
             alpha = pm.Data("alpha", 3)

@@ -137,11 +137,10 @@ class Model:
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
     center_predictors : bool, optional
-        If `True` (default), and if there is an intercept in the common terms, the data is
-        centered by subtracting the mean. The centering is undone after sampling to provide
-        the actual intercept in all conditional parameters that have an intercept. Note
-        that this changes the interpretation of the prior on the intercept because it refers
-        to the intercept of the centered data.
+        If `True` (default), the common predictors are centered using the training column
+        means when the intercept prior supports a centered sampling coordinate. Other
+        intercept priors leave the predictors on their original scale and emit a warning.
+        Intercept priors and returned draws use the original predictor scale.
     extra_namespace : dict, optional
         Additional user supplied variables with transformations or data to include in the
         environment where the formula is evaluated. Defaults to `None`.

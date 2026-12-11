@@ -145,10 +145,10 @@ class TestTreatmentInteraction(ModelComparison):
                 axis=0,
             )
             intercept = pm.Normal(
-                "Intercept_centered", zero, np.full(n_contrasts, intercept_scale), dims=contrast
+                "Intercept", zero, np.full(n_contrasts, intercept_scale), dims=contrast
             )
             adjustment = pt.dot(means, coefficients)
-            pm.Deterministic("Intercept", intercept - adjustment, dims=contrast)
+            intercept = intercept + adjustment
 
             centered_design = design - means
             effect = pt.dot(centered_design, coefficients)
@@ -602,11 +602,11 @@ class TestMissingData(ModelComparison):
             x_slope = pm.Normal("x", zero, np.full(n_contrasts, x_scale), dims=contrast)
             z_slope = pm.Normal("z", zero, np.full(n_contrasts, z_scale), dims=contrast)
             intercept = pm.Normal(
-                "Intercept_centered", zero, np.full(n_contrasts, intercept_scale), dims=contrast
+                "Intercept", zero, np.full(n_contrasts, intercept_scale), dims=contrast
             )
             coefficients = pt.stack([x_slope, z_slope], axis=0)
             adjustment = pt.dot(means, coefficients)
-            pm.Deterministic("Intercept", intercept - adjustment, dims=contrast)
+            intercept = intercept + adjustment
 
             design = pt.stack([x_data, z_data], axis=1)
             centered_design = design - means

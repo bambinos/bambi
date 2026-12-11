@@ -34,9 +34,9 @@ class TestPriors(ModelComparison):
             observed = pm.Data("y_data", y, dims="__obs__")
             x_data = pm.Data("x_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
@@ -92,29 +92,25 @@ class TestModeledInflation(ModelComparison):
             zoi_data = pm.Data("zoi_z_data", z, dims="__obs__")
             coi_data = pm.Data("coi_z_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
 
             kappa = pm.Data("kappa", 4.0)
 
-            zoi_intercept = pm.Normal(
-                "zoi_Intercept_centered", np.float64(-0.5), np.float64(1), shape=()
-            )
+            zoi_intercept = pm.Normal("zoi_Intercept", np.float64(-0.5), np.float64(1), shape=())
             zoi_slope = pm.Normal("zoi_z", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("zoi_Intercept", zoi_intercept - pt.sum(z_mean * zoi_slope[None]))
+            zoi_intercept = zoi_intercept + pt.sum(z_mean * zoi_slope[None])
             zoi_predictor = zoi_intercept + pt.dot(zoi_data[:, None] - z_mean, zoi_slope[None])
             zoi_value = cls.inverse_link(zoi_predictor)
             zoi = pm.Deterministic("zoi", zoi_value, dims="__obs__")
 
-            coi_intercept = pm.Normal(
-                "coi_Intercept_centered", np.float64(0.25), np.float64(0.75), shape=()
-            )
+            coi_intercept = pm.Normal("coi_Intercept", np.float64(0.25), np.float64(0.75), shape=())
             coi_slope = pm.Normal("coi_z", np.float64(0), np.float64(0.35), shape=())
-            pm.Deterministic("coi_Intercept", coi_intercept - pt.sum(z_mean * coi_slope[None]))
+            coi_intercept = coi_intercept + pt.sum(z_mean * coi_slope[None])
             coi_predictor = coi_intercept + pt.dot(coi_data[:, None] - z_mean, coi_slope[None])
             coi_value = logit(coi_predictor)
             coi = pm.Deterministic("coi", coi_value, dims="__obs__")

@@ -37,9 +37,9 @@ class TestNumericResponse(ModelComparison):
             observed = pm.Data("b1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), intercept_scale, shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), intercept_scale, shape=())
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = cls.inverse_link(predictor)
             p = pm.Deterministic("p", probability, dims="__obs__")
@@ -75,9 +75,9 @@ class TestCategoricalSuccess(ModelComparison):
             observed = pm.Data("cat2_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1.5), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1.5), shape=())
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = logit(predictor)
             p = pm.Deterministic("p", probability, dims="__obs__")

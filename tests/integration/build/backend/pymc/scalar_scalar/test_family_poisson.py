@@ -35,9 +35,9 @@ class TestLogLink(ModelComparison):
             observed = pm.Data("n1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mean = cls.inverse_link(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
@@ -87,9 +87,9 @@ class TestExposureOffset(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             offset_data = pm.Data("offset(log(exposure))_data", log_exposure, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             log_mean = predictor + offset_data
             mean = pt.exp(log_mean)

@@ -5,6 +5,7 @@ from pymc.model.fgraph import fgraph_from_model, model_from_fgraph, model_potent
 from pymc.testing import assert_equivalent_model
 from pytensor.graph.rewriting.utils import rewrite_graph
 
+from bambi.backend.pymc.dist import unwrap_centered_distributions
 from bambi.backend.pymc.utils import loc_scale_transform
 
 
@@ -25,6 +26,8 @@ def _has_custom_distribution(rv):
 def canonical_model(model):
     graph, variables = fgraph_from_model(model)
     custom_responses = [variables[rv] for rv in model.observed_RVs if _has_custom_distribution(rv)]
+
+    unwrap_centered_distributions(graph)
 
     # Normalize parameter graphs before expanding the logp for custom distributions.
     rewrite_graph(graph, include=("canonicalize",))

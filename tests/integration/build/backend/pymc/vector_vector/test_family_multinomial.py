@@ -84,10 +84,10 @@ class TestInhaler(ModelComparison):
             treat_slope = pm.Normal("treat", np.zeros(3), np.full(3, scales[0]), dims=contrast)
             carry_slope = pm.Normal("carry", np.zeros(3), np.full(3, scales[1]), dims=contrast)
             intercept = pm.Normal(
-                "Intercept_centered", np.zeros(3), np.full(3, intercept_scale), dims=contrast
+                "Intercept", np.zeros(3), np.full(3, intercept_scale), dims=contrast
             )
             coefficients = pt.stack([treat_slope, carry_slope], axis=0)
-            pm.Deterministic("Intercept", intercept - pt.dot(means, coefficients), dims=contrast)
+            intercept = intercept + pt.dot(means, coefficients)
 
             design_data = pt.concatenate([treat_data[:, None], carry_data[:, None]], axis=1)
             logits = intercept + pt.dot(design_data - means, coefficients)
@@ -216,14 +216,14 @@ class TestNumericInteraction(ModelComparison):
                 dims=coefficient_dims,
             )
             intercept = pm.Normal(
-                "Intercept_centered", np.zeros(2), np.full(2, intercept_scale), dims=contrast
+                "Intercept", np.zeros(2), np.full(2, intercept_scale), dims=contrast
             )
             group_coefficients = group_effect.reshape((-1, 2))
             interaction_coefficients = interaction_effect.reshape((-1, 2))
             coefficients = pt.concatenate(
                 [slope[None, :], group_coefficients, interaction_coefficients]
             )
-            pm.Deterministic("Intercept", intercept - pt.dot(means, coefficients), dims=contrast)
+            intercept = intercept + pt.dot(means, coefficients)
 
             group_design = group_data.reshape((group_data.shape[0], -1))
             interaction_design = interaction_data.reshape((interaction_data.shape[0], -1))

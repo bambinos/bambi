@@ -158,19 +158,17 @@ class TestNonlinearSoftplus(ModelComparison):
             observed = pm.Data("c1_c2_c3_data", counts, dims=response_dims)
             totals = pm.Data("n_data", n, dims="__obs__")
             rate_z = pm.Data("rate_z_data", z, dims="__obs__")
-            rate_intercept = pm.Normal(
-                "rate_Intercept_centered", np.float64(0), np.float64(1), shape=()
-            )
+            rate_intercept = pm.Normal("rate_Intercept", np.float64(0), np.float64(1), shape=())
             rate_slope = pm.Normal("rate_z", np.float64(0), np.float64(1), shape=())
-            pm.Deterministic("rate_Intercept", rate_intercept - pt.sum(z_mean * rate_slope[None]))
+            rate_intercept = rate_intercept + pt.sum(z_mean * rate_slope[None])
             rate_effect = pt.dot(rate_z[:, None] - z_mean, rate_slope[None])
             rate = pm.Deterministic("rate", rate_intercept + rate_effect, dims="__obs__")
             shared = pm.Normal("shared", np.float64(0), np.float64(1), shape=())
             x_data = pm.Data("a__x_data", x, dims="__obs__")
             z_data = pm.Data("z_data", z, dims="__obs__")
-            intercept = pm.Normal("Intercept_centered", np.zeros(3), np.ones(3), dims=dim)
+            intercept = pm.Normal("Intercept", np.zeros(3), np.ones(3), dims=dim)
             slope = pm.Normal("z", np.zeros(3), np.ones(3), dims=dim)
-            pm.Deterministic("Intercept", intercept - pt.dot(z_mean, slope[None, :]), dims=dim)
+            intercept = intercept + pt.dot(z_mean, slope[None, :])
 
             shape = (model.dim_lengths["__obs__"], model.dim_lengths[dim])
             nonlinear = shared + rate[:, None] * x_data[:, None]
@@ -219,11 +217,9 @@ class TestCenteredContinuousInteraction(ModelComparison):
             x_slope = pm.Normal("x", np.zeros(3), np.full(3, scales[0]), dims=dim)
             z_slope = pm.Normal("z", np.zeros(3), np.full(3, scales[1]), dims=dim)
             interaction_slope = pm.Normal("x:z", np.zeros(3), np.full(3, scales[2]), dims=dim)
-            intercept = pm.Normal(
-                "Intercept_centered", np.zeros(3), np.full(3, intercept_scale), dims=dim
-            )
+            intercept = pm.Normal("Intercept", np.zeros(3), np.full(3, intercept_scale), dims=dim)
             coefficients = pt.stack([x_slope, z_slope, interaction_slope], axis=0)
-            pm.Deterministic("Intercept", intercept - pt.dot(means, coefficients), dims=dim)
+            intercept = intercept + pt.dot(means, coefficients)
 
             design_data = pt.concatenate(
                 [x_data[:, None], z_data[:, None], interaction_data[:, None]], axis=1

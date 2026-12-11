@@ -48,9 +48,9 @@ class TestLinearCorrelation(ModelComparison):
         with model:
             observed = pm.Data("y1_y2_data", y, dims=response_dims)
             x_data = pm.Data("x_data", x, dims="__obs__")
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             eta = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             rho_value = 2 * pt.sigmoid(eta) - 1
             rho = pm.Deterministic("rho", rho_value, dims="__obs__")
@@ -91,9 +91,9 @@ class TestGroupSpecificCorrelation(ModelComparison):
             observed = pm.Data("y1_y2_data", y, dims=response_dims)
             x_data = pm.Data("x_data", x, dims="__obs__")
             group = pm.Data("group__idx", codes.astype("int32"), dims="__obs__")
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             sigma = pm.HalfNormal("1|group_sigma", np.float64(0.7), shape=())
             intercepts = noncentered_normal("1|group", sigma, dims="group_dim")
 

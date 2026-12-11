@@ -36,9 +36,9 @@ class TestPrecisionPrior(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             n = pm.Data("trials_data", trials, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
@@ -83,9 +83,9 @@ class TestFixedPrecision(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             n = pm.Data("trials_data", trials, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = cls.inverse_link(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")

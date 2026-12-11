@@ -13,12 +13,14 @@ import xarray as xr
 from arviz_stats import thin
 from pymc.backends.arviz import apply_function_over_dataset, coords_and_dims_for_inferencedata
 from pymc.distributions.continuous import FlatRV, HalfFlatRV
+from pymc.distributions.custom import CustomSymbolicDistRV
 from pymc.exceptions import ShapeWarning
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
 from pymc.model.transform.conditioning import remove_value_transforms
 from xarray import DataTree
 
 from bambi.backend.pymc.coords import coords_from_response
+from bambi.backend.pymc.dist import center_intercept_transform, unwrap_centered_distributions
 from bambi.backend.pymc.nonlinear import build_new_nonlinear_data
 from bambi.backend.pymc.parameters import (
     build_conditional_parameter,
@@ -234,7 +236,11 @@ class PyMCModel:
                 parameter.label for parameter in self.spec.parameters.values()
             }
             for unobserved in model.unobserved_RVs:
-                if isinstance(unobserved.owner.op, (FlatRV, HalfFlatRV)):
+                rv = unobserved
+                # Centering can wrap a flat prior in a CustomDist.
+                while isinstance(rv.owner_op, CustomSymbolicDistRV):
+                    rv = rv.owner_op.inner_outputs[rv.index]
+                if isinstance(rv.owner_op, (FlatRV, HalfFlatRV)):
                     flat_rvs.append(unobserved.name)
                 else:
                     is_likelihood_param = unobserved.name in likelihood_parameter_names
@@ -312,7 +318,17 @@ class PyMCModel:
         return model
 
     def graph(self, formatting="plain"):
-        return pm.model_to_graphviz(model=self.model, formatting=formatting)
+        model = self.model
+        # Show prior dependencies without edges from the sampling transform.
+        has_centered_intercept = any(
+            transform is center_intercept_transform
+            for transform in model.rvs_to_transforms.values()
+        )
+        if has_centered_intercept:
+            graph, _ = fgraph_from_model(model)
+            unwrap_centered_distributions(graph)
+            model = model_from_fgraph(graph, mutate_fgraph=True)
+        return pm.model_to_graphviz(model=model, formatting=formatting)
 
     def predict(
         self,

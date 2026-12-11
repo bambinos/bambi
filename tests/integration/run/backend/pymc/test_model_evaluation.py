@@ -287,6 +287,116 @@ def test_compute_log_prior_excludes_deterministics(built_model_draws):
         assert np.isfinite(value.to_numpy()).all()
 
 
+@pytest.mark.parametrize(
+    ("family", "prior_name"),
+    [
+        ("gaussian", "Normal"),
+        ("gaussian", "StudentT"),
+        ("categorical", "Normal"),
+    ],
+)
+def test_centered_intercept_value_transform(family, prior_name):
+    x = np.array([10.0, 11.0, 13.0, 16.0, 18.0, 19.0])
+    y = np.array([1.0, 2.0, 1.3, 2.7, 3.6, 3.1])
+    if family == "categorical":
+        y = pd.Categorical(["low", "mid", "high", "low", "mid", "high"])
+    data = pd.DataFrame({"x": x, "y": y})
+    prior_args = {"mu": 2.0, "sigma": 1.5}
+    if prior_name == "StudentT":
+        prior_args["nu"] = 5
+    priors = {"Intercept": bmb.Prior(prior_name, **prior_args)}
+    centered = bmb.Model("y ~ x", data, family=family, priors=priors, center_predictors=True)
+    original = bmb.Model("y ~ x", data, family=family, priors=priors, center_predictors=False)
+    centered.build()
+    original.build()
+    backend = centered.backend.model
+    reference = original.backend.model
+    intercept = backend["Intercept"]
+    assert intercept in backend.free_RVs
+    assert "Intercept_centered" not in backend.named_vars
+    transform = backend.rvs_to_transforms[intercept]
+    assert transform.name == "loc"
+
+    value_name = backend.rvs_to_values[intercept].name
+    point = reference.initial_point()
+    point["x"] = np.full_like(point["x"], 0.25)
+    point["Intercept"] = np.full_like(point["Intercept"], 1.5)
+    shifted = point.copy()
+    shifted[value_name] = shifted.pop("Intercept") + x.mean() * point["x"]
+    np.testing.assert_allclose(backend.compile_logp()(shifted), reference.compile_logp()(point))
+
+    prior = centered.prior_predictive(draws=4, random_seed=42).prior.to_dataset()
+    assert "Intercept_centered" not in prior.data_vars
+    intercept_draws = xr.DataTree.from_dict({"posterior": prior[["Intercept"]]})
+    logp = centered.compute_log_prior(intercept_draws, inplace=False).log_prior["Intercept"]
+    args = centered.parameters[centered.family.likelihood.parent].intercept_term.prior.args
+    if prior_name == "StudentT":
+        expected_logp = stats.t.logpdf(prior["Intercept"], args["nu"], args["mu"], args["sigma"])
+    else:
+        expected_logp = stats.norm.logpdf(prior["Intercept"], args["mu"], args["sigma"])
+    np.testing.assert_allclose(logp, expected_logp)
+
+    idata = xr.DataTree.from_dict({"posterior": prior})
+    new_data = pd.DataFrame({"x": [50.0, 90.0], "y": y[:2]})
+    actual = centered.compute_log_likelihood(idata, data=new_data, inplace=False)
+    expected = original.compute_log_likelihood(idata, data=new_data, inplace=False)
+    xr.testing.assert_allclose(actual.log_likelihood, expected.log_likelihood)
+
+
+@pytest.mark.parametrize("family", ["bernoulli", "gaussian"])
+@pytest.mark.parametrize("center_predictors", [False, True])
+def test_automatic_intercept_prior_is_on_original_scale(family, center_predictors):
+    x = np.arange(996.0, 1005.0)
+    y = np.arange(len(x)) % 2
+    model = bmb.Model(
+        "y ~ x", pd.DataFrame({"x": x, "y": y}), family=family, center_predictors=center_predictors
+    )
+    model.build()
+
+    trace = model.prior_predictive(draws=1000, var_names=["Intercept", "x"], random_seed=42)
+    prior = trace.prior.to_dataset()
+    parameter = model.parameters[model.family.likelihood.parent]
+    args = parameter.intercept_term.prior.args
+    np.testing.assert_allclose(prior["Intercept"].mean(), args["mu"], atol=0.1 * args["sigma"])
+    np.testing.assert_allclose(prior["Intercept"].std(), args["sigma"], rtol=0.1)
+
+    intercept_draws = xr.DataTree.from_dict({"posterior": prior[["Intercept"]]})
+    logp = model.compute_log_prior(intercept_draws, inplace=False).log_prior["Intercept"]
+    np.testing.assert_allclose(
+        logp, stats.norm.logpdf(prior["Intercept"], loc=args["mu"], scale=args["sigma"])
+    )
+
+    evaluation_points = [0.0, x.mean()]
+    idata = xr.DataTree.from_dict({"posterior": prior})
+    predictions = model.predict(idata, data=pd.DataFrame({"x": evaluation_points}), inplace=False)
+    expected = prior["Intercept"].values[..., None] + (
+        prior["x"].values[..., None] * evaluation_points
+    )
+    if family == "bernoulli":
+        expected = special.expit(expected)
+    np.testing.assert_allclose(predictions.predictions[parameter.label], expected, atol=1e-12)
+
+
+def test_center_predictors_skips_unsupported_intercept_prior():
+    data = pd.DataFrame({"x": [10.0, 12.0, 15.0], "y": [1.0, 2.5, 1.5]})
+    priors = {"Intercept": bmb.Prior("HalfNormal", sigma=1.5)}
+    model = bmb.Model("y ~ x", data, priors=priors, center_predictors=True)
+    with pytest.warns(UserWarning, match="HalfNormal prior for 'Intercept' cannot use a centered"):
+        model.build()
+
+    reference = bmb.Model("y ~ x", data, priors=priors, center_predictors=False)
+    reference.build()
+    backend = model.backend.model
+    assert_equivalent_model(backend, reference.backend.model)
+    assert {name for name in backend.named_vars if "Intercept" in name} == {"Intercept"}
+    assert backend.rvs_to_transforms[backend["Intercept"]].name == "log"
+    draws = model.prior_predictive(draws=4, random_seed=42).prior.to_dataset()
+    assert (draws["Intercept"] > 0).all()
+    idata = xr.DataTree.from_dict({"posterior": draws[["Intercept"]]})
+    logp = model.compute_log_prior(idata, inplace=False).log_prior["Intercept"]
+    np.testing.assert_allclose(logp, stats.halfnorm.logpdf(draws["Intercept"], scale=1.5))
+
+
 @pytest.mark.parametrize("existing", [False, True], ids=["create", "replace"])
 def test_compute_log_prior_inplace(built_model_draws, existing):
     """Inplace evaluation creates the log-prior group or replaces its entire contents."""

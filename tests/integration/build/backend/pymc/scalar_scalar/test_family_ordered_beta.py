@@ -34,9 +34,9 @@ class TestPriors(ModelComparison):
             observed = pm.Data("y_data", y, dims="__obs__")
             x_data = pm.Data("x_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
@@ -91,9 +91,9 @@ class TestWeightedLikelihood(ModelComparison):
             weights = pm.Data("w_data", w, dims="__obs__")
             kappa_data = pm.Data("kappa_z_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("x", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             probability = logit(predictor)
             mu = pm.Deterministic("mu", probability, dims="__obs__")
@@ -102,12 +102,10 @@ class TestWeightedLikelihood(ModelComparison):
             logdelta = pm.Data("logdelta", 0.3)
 
             kappa_intercept = pm.Normal(
-                "kappa_Intercept_centered", np.float64(0.25), np.float64(0.5), shape=()
+                "kappa_Intercept", np.float64(0.25), np.float64(0.5), shape=()
             )
             kappa_slope = pm.Normal("kappa_z", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic(
-                "kappa_Intercept", kappa_intercept - pt.sum(z_mean * kappa_slope[None])
-            )
+            kappa_intercept = kappa_intercept + pt.sum(z_mean * kappa_slope[None])
             kappa_predictor = kappa_intercept + pt.dot(
                 kappa_data[:, None] - z_mean, kappa_slope[None]
             )

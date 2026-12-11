@@ -10,6 +10,8 @@ import pandas as pd
 import pymc as pm
 
 import bambi as bmb
+from bambi.backend.pymc.dist import CenteredNormal
+from bambi.backend.pymc.model import PyMCModel
 
 
 class TestTerms:
@@ -276,7 +278,6 @@ class TestAliases:
         # Check all names for completeness. See it uses aliases for mu and sigma coefficients.
         assert set(model.backend.model.named_vars) == {
             "Intercept",
-            "Intercept_centered",
             "continuous1",
             "continuous1_data",
             "location_slope",
@@ -286,7 +287,6 @@ class TestAliases:
             "scale_slope_data",
             "sigma",
             "sigma_Intercept",
-            "sigma_Intercept_centered",
         }
 
     def test_alias_on_nonlinear_coefficient(self, decay_data):
@@ -327,6 +327,37 @@ class TestRepresentations:
 
         assert all(name in graph.source for name in ("threecats", "mu", "Y"))
 
+    @pytest.mark.parametrize("automatic", [False, True])
+    def test_model_graph_hides_intercept_sampling_dependencies(self, data_random_n100, automatic):
+        priors = None if automatic else {"Intercept": bmb.Prior("Normal", mu=0, sigma=1)}
+        model = bmb.Model(
+            "continuous1 ~ continuous2",
+            data_random_n100,
+            priors=priors,
+        )
+        model.build()
+
+        source = model.graph().source
+        assert 'Intercept [label="Intercept\n~\nNormal"' in source
+        assert "continuous2 -> Intercept" not in source
+        assert "continuous2 -> mu" in source
+        assert "Intercept -> mu" in source
+
+    def test_model_graph_preserves_prior_parents_when_removing_centering_edges(self):
+        with pm.Model() as model:
+            location = pm.Normal("location")
+            slope = pm.Normal("slope")
+            CenteredNormal("Intercept", mu=location, offset=slope)
+
+        backend = PyMCModel(None)
+        backend.model = model
+        assert "slope -> Intercept" in pm.model_to_graphviz(model).source
+
+        source = backend.graph().source
+        assert "location -> Intercept" in source
+        assert "slope -> Intercept" not in source
+        assert "slope -> Intercept" in pm.model_to_graphviz(model).source
+
 
 @pytest.mark.parametrize("hash_seed", ["1", "58"])
 def test_auxiliary_parameter_order_is_independent_of_hash_seed(hash_seed):
@@ -343,7 +374,7 @@ def test_auxiliary_parameter_order_is_independent_of_hash_seed(hash_seed):
         assert model.family.auxiliary_parameters == ["sigma", "nu"]
         assert list(model.parameters) == ["nu", "sigma", "mu"]
         assert [rv.name for rv in model.backend.model.free_RVs] == [
-            "nu", "sigma", "x", "Intercept_centered"
+            "nu", "sigma", "x", "Intercept"
         ]
         """)
     subprocess.run(
