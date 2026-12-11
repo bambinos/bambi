@@ -288,7 +288,6 @@ def test_potential_changes_slope_posterior():
             "sigma": 0.2,
         },
         potentials=[("x", lambda slope: -0.5 * ((slope - 2) / 0.1) ** 2)],
-        center_predictors=False,
     )
     idata = model.fit(draws=500, tune=400, chains=2, random_seed=123)
     assert idata["posterior"]["x"].mean().item() == pytest.approx(2, abs=0.05)

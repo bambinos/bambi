@@ -5,7 +5,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import cloglog, logit
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPriors(ModelComparison):
@@ -38,10 +38,13 @@ class TestPriors(ModelComparison):
             observed = pm.Data("n1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
-            predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
+            predictor = pt.add(
+                intercept,
+                pt.sum(x_mean * slope[None]),
+                pt.dot(x_data[:, None] - x_mean, slope[None]),
+            )
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 
@@ -101,32 +104,33 @@ class TestModeledDispersion(ModelComparison):
             alpha_data = pm.Data("alpha_y3_data", z, dims="__obs__")
             psi_data = pm.Data("psi_y3_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
-            predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
+            predictor = pt.add(
+                intercept,
+                pt.sum(x_mean * slope[None]),
+                pt.dot(x_data[:, None] - x_mean, slope[None]),
+            )
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 
-            alpha_intercept = pm.Normal(
-                "alpha_Intercept_centered", np.float64(0), np.float64(0.5), shape=()
-            )
+            alpha_intercept = pm.Normal("alpha_Intercept", np.float64(0), np.float64(0.5), shape=())
             alpha_slope = pm.Normal("alpha_y3", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic(
-                "alpha_Intercept", alpha_intercept - pt.sum(z_mean * alpha_slope[None])
-            )
-            alpha_predictor = alpha_intercept + pt.dot(
-                alpha_data[:, None] - z_mean, alpha_slope[None]
+            alpha_predictor = pt.add(
+                alpha_intercept,
+                pt.sum(z_mean * alpha_slope[None]),
+                pt.dot(alpha_data[:, None] - z_mean, alpha_slope[None]),
             )
             alpha_value = pt.exp(alpha_predictor)
             alpha = pm.Deterministic("alpha", alpha_value, dims="__obs__")
 
-            psi_intercept = pm.Normal(
-                "psi_Intercept_centered", np.float64(0.25), np.float64(1), shape=()
-            )
+            psi_intercept = pm.Normal("psi_Intercept", np.float64(0.25), np.float64(1), shape=())
             psi_slope = pm.Normal("psi_y3", np.float64(0), np.float64(0.75), shape=())
-            pm.Deterministic("psi_Intercept", psi_intercept - pt.sum(z_mean * psi_slope[None]))
-            psi_predictor = psi_intercept + pt.dot(psi_data[:, None] - z_mean, psi_slope[None])
+            psi_predictor = pt.add(
+                psi_intercept,
+                pt.sum(z_mean * psi_slope[None]),
+                pt.dot(psi_data[:, None] - z_mean, psi_slope[None]),
+            )
             mixture_probability = cls.inverse_link(psi_predictor)
             psi = pm.Deterministic("psi", mixture_probability, dims="__obs__")
 
@@ -159,7 +163,6 @@ class TestFixedDispersion(ModelComparison):
             data,
             family="zero_inflated_negativebinomial",
             priors=priors,
-            center_predictors=False,
         )
 
     @staticmethod
@@ -175,7 +178,7 @@ class TestFixedDispersion(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 

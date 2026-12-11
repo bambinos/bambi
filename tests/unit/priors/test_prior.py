@@ -13,9 +13,29 @@ def test_prior_class():
     assert prior.name == "CheeseWhiz"
     assert isinstance(prior.args, dict)
     assert prior.args["taste"] == -10
-    prior.update(taste=-100, return_to_store=1)
+    assert prior.update(taste=-100, return_to_store=1) is None
     assert prior.args["return_to_store"] == 1
     assert prior.args["taste"] == -100
+
+
+def test_prior_update_can_return_an_independent_copy():
+    prior = bmb.Prior(
+        "Normal", auto_scale=True, noncentered=False, mu=0, sigma=bmb.Prior("HalfNormal", sigma=1)
+    )
+    updated = prior.update(mu=2, inplace=False)
+    updated.args["sigma"].update(sigma=3)
+
+    assert prior.args["mu"] == 0
+    assert prior.args["sigma"].args["sigma"] == 1
+    assert updated.args["mu"] == 2
+    assert updated.args["sigma"].args["sigma"] == 3
+    assert updated.auto_scale is True
+    assert updated.noncentered is False
+
+
+def test_prior_accepts_inplace_as_a_distribution_argument():
+    prior = bmb.Prior("Custom", inplace=False)
+    assert prior.args["inplace"] == 0
 
 
 @pytest.mark.parametrize("shape", [(1,), (1, 1), (1, 3), (3, 1)])

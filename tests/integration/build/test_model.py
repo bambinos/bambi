@@ -587,7 +587,7 @@ class TestAliases:
         formula = bmb.Formula(
             "continuous1 ~ a * continuous2", "a ~ 1 + (1 | categorical1)", nlpars=("a",)
         )
-        model = bmb.Model(formula, data_random_n100, center_predictors=True, noncentered=True)
+        model = bmb.Model(formula, data_random_n100, noncentered=True)
 
         with pytest.raises(ValueError, match="'absent' is not a parameter of the model"):
             model.set_alias({"absent": {"Intercept": "other"}})

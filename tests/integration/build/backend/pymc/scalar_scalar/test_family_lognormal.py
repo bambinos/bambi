@@ -5,7 +5,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import identity
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestScalePrior(ModelComparison):
@@ -33,9 +33,9 @@ class TestScalePrior(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
@@ -74,9 +74,9 @@ class TestFixedScale(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", cls.inverse_link(predictor), dims="__obs__")
 
@@ -106,7 +106,7 @@ class TestModeledScale(ModelComparison):
                 "y3": bmb.Prior("Normal", mu=0, sigma=0.25),
             },
         }
-        return bmb.Model(formula, data, family="lognormal", priors=priors, center_predictors=False)
+        return bmb.Model(formula, data, family="lognormal", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -123,12 +123,14 @@ class TestModeledScale(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             sigma_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(0.5), shape=())
             sigma_slope = pm.Normal("sigma_y3", np.float64(0), np.float64(0.25), shape=())
-            sigma_predictor = sigma_intercept + z_data * sigma_slope
+            sigma_predictor = centered_linear_predictor(
+                sigma_intercept, z_data, sigma_slope, z.mean()
+            )
             sigma_value = pt.exp(sigma_predictor)
             sigma = pm.Deterministic("sigma", sigma_value, dims="__obs__")
 

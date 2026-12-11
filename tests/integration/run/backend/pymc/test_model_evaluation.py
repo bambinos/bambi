@@ -1,10 +1,37 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from pymc.model.transform.conditioning import remove_value_transforms
 from scipy import special, stats
 
 import bambi as bmb
+
+
+@pytest.mark.parametrize("link", ["logit", "probit"])
+@pytest.mark.parametrize("x_mean", [0, 10])
+def test_auxiliary_probability_prior_predictive_is_invariant_to_units(link, x_mean):
+    data = pd.DataFrame({"y": [0, 1, 0, 2], "x": x_mean + np.array([-3.0, -1, 1, 3])})
+    formula = bmb.Formula("y ~ 1", "psi ~ x")
+    models = [
+        bmb.Model(
+            formula,
+            frame,
+            family="zero_inflated_poisson",
+            link={"mu": "log", "psi": link},
+        )
+        for frame in (data, data.assign(x=100 * data["x"]))
+    ]
+
+    probabilities = []
+    for model in models:
+        model.build()
+        prior = model.prior_predictive(draws=500, var_names=["psi"], random_seed=42)
+        probabilities.append(prior.prior["psi"])
+
+    xr.testing.assert_allclose(*probabilities)
 
 
 def test_gaussian_log_likelihood_matches_normal_density(gaussian_draws):
@@ -68,7 +95,7 @@ def test_gaussian_log_likelihood_inplace_replaces_existing_values(gaussian_draws
 def test_binomial_log_likelihood_uses_new_trials(data_beetle):
     """Test binomial log-likelihood uses trial counts provided with new data."""
 
-    model = bmb.Model("prop(y, n) ~ x", data_beetle, family="binomial", center_predictors=False)
+    model = bmb.Model("prop(y, n) ~ x", data_beetle, family="binomial")
     model.build()
     dims = ("chain", "draw")
     posterior = xr.Dataset({"Intercept": (dims, [[-1.0, 0.5]]), "x": (dims, [[1.5, -0.5]])})
@@ -91,7 +118,7 @@ def test_weighted_gaussian_log_likelihood_uses_new_weights(gaussian_draws):
     reference, idata = gaussian_draws
     fixed = {"sigma": 1} if "sigma" in idata["constant_data"] else None
     data = reference.data.assign(w=1.0)
-    model = bmb.Model("weighted(y, w) ~ x", data, priors=fixed, center_predictors=False)
+    model = bmb.Model("weighted(y, w) ~ x", data, priors=fixed)
     model.build()
     new_data = data.iloc[:3].assign(w=[0.0, 0.5, 3.0])
     unweighted = reference.compute_log_likelihood(idata, data=new_data, inplace=False)
@@ -107,7 +134,7 @@ def test_scalar_weight_applies_to_new_observations(gaussian_draws):
 
     reference, idata = gaussian_draws
     fixed = {"sigma": 1} if "sigma" in idata["constant_data"] else None
-    model = bmb.Model("weighted(y, 2.5) ~ x", reference.data, priors=fixed, center_predictors=False)
+    model = bmb.Model("weighted(y, 2.5) ~ x", reference.data, priors=fixed)
     model.build()
     new_data = reference.data.iloc[:2]
     unweighted = reference.compute_log_likelihood(idata, data=new_data, inplace=False)
@@ -287,6 +314,131 @@ def test_compute_log_prior_excludes_deterministics(built_model_draws):
         assert np.isfinite(value.to_numpy()).all()
 
 
+@pytest.mark.parametrize(
+    ("family", "prior_name"),
+    [
+        ("gaussian", "Normal"),
+        ("gaussian", "StudentT"),
+        ("categorical", "Normal"),
+    ],
+)
+def test_centered_intercept_value_transform(family, prior_name):
+    x = np.array([10.0, 11.0, 13.0, 16.0, 18.0, 19.0])
+    y = np.array([1.0, 2.0, 1.3, 2.7, 3.6, 3.1])
+    if family == "categorical":
+        y = pd.Categorical(["low", "mid", "high", "low", "mid", "high"])
+    data = pd.DataFrame({"x": x, "y": y})
+    prior_args = {"mu": 2.0, "sigma": 1.5}
+    if prior_name == "StudentT":
+        prior_args["nu"] = 5
+    priors = {"Intercept": bmb.Prior(prior_name, **prior_args)}
+    model = bmb.Model("y ~ x", data, family=family, priors=priors)
+    model.build()
+    backend = model.backend.model
+    intercept = backend["Intercept"]
+    assert intercept in backend.free_RVs
+    assert "Intercept_centered" not in backend.named_vars
+    transform = backend.rvs_to_transforms[intercept]
+    assert transform.name == "loc"
+
+    value_name = backend.rvs_to_values[intercept].name
+    reference = remove_value_transforms(backend, vars=[intercept])
+    point = reference.initial_point()
+    point["x"] = np.full_like(point["x"], 0.25)
+    point["Intercept"] = np.full_like(point["Intercept"], 1.5)
+    shifted = point.copy()
+    shifted[value_name] = shifted.pop("Intercept") + x.mean() * point["x"]
+    np.testing.assert_allclose(backend.compile_logp()(shifted), reference.compile_logp()(point))
+
+    prior = model.prior_predictive(draws=4, random_seed=42).prior.to_dataset()
+    assert "Intercept_centered" not in prior.data_vars
+    intercept_draws = xr.DataTree.from_dict({"posterior": prior[["Intercept"]]})
+    logp = model.compute_log_prior(intercept_draws, inplace=False).log_prior["Intercept"]
+    args = model.parameters[model.family.likelihood.parent].intercept_term.prior.args
+    if prior_name == "StudentT":
+        expected_logp = stats.t.logpdf(prior["Intercept"], args["nu"], args["mu"], args["sigma"])
+    else:
+        expected_logp = stats.norm.logpdf(prior["Intercept"], args["mu"], args["sigma"])
+    np.testing.assert_allclose(logp, expected_logp)
+
+    idata = xr.DataTree.from_dict({"posterior": prior})
+    new_data = pd.DataFrame({"x": [50.0, 90.0], "y": y[:2]})
+    actual = model.compute_log_likelihood(idata, data=new_data, inplace=False)
+    x_new = new_data["x"].to_numpy()
+    if family == "categorical":
+        logits = (
+            prior["Intercept"].values[..., None, :]
+            + prior["x"].values[..., None, :] * x_new[:, None]
+        )
+        logits = np.concatenate([np.zeros_like(logits[..., :1]), logits], axis=-1)
+        expected = special.log_softmax(logits, axis=-1)[..., [0, 1], y.codes[:2]]
+    else:
+        mu = prior["Intercept"].values[..., None] + prior["x"].values[..., None] * x_new
+        expected = stats.norm.logpdf(new_data["y"], mu, prior["sigma"].values[..., None])
+    np.testing.assert_allclose(actual.log_likelihood["y"], expected)
+
+
+@pytest.mark.parametrize("center_predictors", [False, True])
+def test_center_predictors_is_deprecated_and_has_no_effect(center_predictors):
+    data = pd.DataFrame({"x": [10.0, 12.0, 15.0], "y": [1.0, 2.5, 1.5]})
+    with pytest.warns(FutureWarning, match="'center_predictors' is deprecated and has no effect"):
+        model = bmb.Model("y ~ x", data, center_predictors=center_predictors)
+    model.build()
+
+    backend = model.backend.model
+    assert backend.rvs_to_transforms[backend["Intercept"]].name == "loc"
+
+
+@pytest.mark.parametrize("family", ["bernoulli", "gaussian"])
+def test_automatic_intercept_prior_is_on_original_scale(family):
+    x = np.arange(996.0, 1005.0)
+    y = np.arange(len(x)) % 2
+    model = bmb.Model("y ~ x", pd.DataFrame({"x": x, "y": y}), family=family)
+    model.build()
+
+    trace = model.prior_predictive(draws=1000, var_names=["Intercept", "x"], random_seed=42)
+    prior = trace.prior.to_dataset()
+    parameter = model.parameters[model.family.likelihood.parent]
+    args = parameter.intercept_term.prior.args
+    np.testing.assert_allclose(prior["Intercept"].mean(), args["mu"], atol=0.1 * args["sigma"])
+    np.testing.assert_allclose(prior["Intercept"].std(), args["sigma"], rtol=0.1)
+
+    intercept_draws = xr.DataTree.from_dict({"posterior": prior[["Intercept"]]})
+    logp = model.compute_log_prior(intercept_draws, inplace=False).log_prior["Intercept"]
+    np.testing.assert_allclose(
+        logp, stats.norm.logpdf(prior["Intercept"], loc=args["mu"], scale=args["sigma"])
+    )
+
+    evaluation_points = [0.0, x.mean()]
+    idata = xr.DataTree.from_dict({"posterior": prior})
+    predictions = model.predict(idata, data=pd.DataFrame({"x": evaluation_points}), inplace=False)
+    expected = prior["Intercept"].values[..., None] + (
+        prior["x"].values[..., None] * evaluation_points
+    )
+    if family == "bernoulli":
+        expected = special.expit(expected)
+    np.testing.assert_allclose(predictions.predictions[parameter.label], expected, atol=1e-12)
+
+
+def test_automatic_centering_skips_unsupported_intercept_prior():
+    data = pd.DataFrame({"x": [10.0, 12.0, 15.0], "y": [1.0, 2.5, 1.5]})
+    priors = {"Intercept": bmb.Prior("HalfNormal", sigma=1.5)}
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = bmb.Model("y ~ x", data, priors=priors)
+        model.build()
+    assert all("center" not in str(warning.message) for warning in caught)
+
+    backend = model.backend.model
+    assert {name for name in backend.named_vars if "Intercept" in name} == {"Intercept"}
+    assert backend.rvs_to_transforms[backend["Intercept"]].name == "log"
+    draws = model.prior_predictive(draws=4, random_seed=42).prior.to_dataset()
+    assert (draws["Intercept"] > 0).all()
+    idata = xr.DataTree.from_dict({"posterior": draws[["Intercept"]]})
+    logp = model.compute_log_prior(idata, inplace=False).log_prior["Intercept"]
+    np.testing.assert_allclose(logp, stats.halfnorm.logpdf(draws["Intercept"], scale=1.5))
+
+
 @pytest.mark.parametrize("existing", [False, True], ids=["create", "replace"])
 def test_compute_log_prior_inplace(built_model_draws, existing):
     """Inplace evaluation creates the log-prior group or replaces its entire contents."""
@@ -306,7 +458,7 @@ def test_r2_computes_missing_response_parameter_from_posterior(sleepstudy):
     """Test Bayesian R^2 computes and stores mu when absent from posterior."""
 
     data = sleepstudy.query("Subject == 308 and Days < 4")
-    model = bmb.Model("Reaction ~ Days", data, center_predictors=False)
+    model = bmb.Model("Reaction ~ Days", data)
     model.build()
     posterior = xr.Dataset(
         {

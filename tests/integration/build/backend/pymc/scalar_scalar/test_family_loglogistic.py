@@ -5,7 +5,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.utils import LogLogistic
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestScalePrior(ModelComparison):
@@ -33,9 +33,9 @@ class TestScalePrior(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
@@ -72,9 +72,9 @@ class TestFixedScale(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
@@ -107,7 +107,6 @@ class TestModeledScale(ModelComparison):
             family="loglogistic",
             link=cls.link,
             priors=priors,
-            center_predictors=False,
         )
         return model
 
@@ -126,12 +125,14 @@ class TestModeledScale(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             alpha_intercept = pm.Normal("alpha_Intercept", np.float64(0), np.float64(0.5), shape=())
             alpha_slope = pm.Normal("alpha_y3", np.float64(0), np.float64(0.25), shape=())
-            alpha_predictor = alpha_intercept + z_data * alpha_slope
+            alpha_predictor = centered_linear_predictor(
+                alpha_intercept, z_data, alpha_slope, z.mean()
+            )
             alpha_value = cls.inverse_link(alpha_predictor)
             alpha = pm.Deterministic("alpha", alpha_value, dims="__obs__")
 

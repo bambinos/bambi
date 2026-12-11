@@ -91,9 +91,9 @@ class TestExponential(ModelComparison):
 
             slope = pm.Normal("x", np.zeros(2), np.full(2, slope_scale), dims="cause_dim")
             intercept = pm.Normal(
-                "Intercept_centered", np.zeros(2), np.full(2, intercept_scale), dims="cause_dim"
+                "Intercept", np.zeros(2), np.full(2, intercept_scale), dims="cause_dim"
             )
-            pm.Deterministic("Intercept", intercept - x_mean * slope, dims="cause_dim")
+            intercept = intercept + x_mean * slope
             centered_x = x_data[:, None] - np.array([x_mean])
             predictor = intercept + pt.dot(centered_x, slope[None, :])
             predictor = pt.broadcast_to(
@@ -158,11 +158,9 @@ class TestNonlinearPredictor(ModelComparison):
             cause_data = pm.Data("cause_data", cause, dims="__obs__")
 
             rate_slope = pm.Normal("rate_z", np.float64(0), np.float64(1), shape=())
-            rate_intercept = pm.Normal(
-                "rate_Intercept_centered", np.float64(0), np.float64(1), shape=()
-            )
+            rate_intercept = pm.Normal("rate_Intercept", np.float64(0), np.float64(1), shape=())
             intercept_adjustment = pt.sum(z_mean * rate_slope[None])
-            pm.Deterministic("rate_Intercept", rate_intercept - intercept_adjustment)
+            rate_intercept = rate_intercept + intercept_adjustment
             centered_z = z_data[:, None] - z_mean
             rate_value = rate_intercept + pt.dot(centered_z, rate_slope[None])
             rate = pm.Deterministic("rate", rate_value, dims="__obs__")
@@ -266,9 +264,7 @@ class TestWeibull(ModelComparison):
             cause_dim = "cause_dim"
             zero = np.zeros(2)
             one = np.ones(2)
-            intercept = pm.Normal(
-                "Intercept_centered", np.full(2, 2.5), np.full(2, 2.0), dims=cause_dim
-            )
+            intercept = pm.Normal("Intercept", np.full(2, 2.5), np.full(2, 2.0), dims=cause_dim)
             age_effect = pm.Normal("age_c", zero, np.full(2, 0.5), dims=cause_dim)
             sex_effect = pm.Normal("sex", zero, one, dims=cause_dim)
             treatment_effect = pm.Normal(
@@ -281,7 +277,7 @@ class TestWeibull(ModelComparison):
                 [age_effect[None, :], sex_effect[None, :], treatment_effect.reshape((-1, 2))],
                 axis=0,
             )
-            pm.Deterministic("Intercept", intercept - pt.dot(means, coefficients), dims=cause_dim)
+            intercept = intercept + pt.dot(means, coefficients)
             predictor = intercept + pt.dot(design - means, coefficients)
             dims = ("__obs__", cause_dim)
             shape = tuple(model.dim_lengths[dim] for dim in dims)
@@ -324,7 +320,7 @@ class TestWeibullPH(ModelComparison):
             "age_decades": bmb.Prior("Normal", mu=0, sigma=0.5),
             "alpha": {"Intercept": bmb.Prior("Normal", mu=0, sigma=0.5)},
         }
-        return bmb.Model(formula, data, family="weibull_ph", priors=priors, center_predictors=False)
+        return bmb.Model(formula, data, family="weibull_ph", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -348,7 +344,9 @@ class TestWeibullPH(ModelComparison):
             )
             dims = ("__obs__", "cause_dim")
             shape = tuple(model.dim_lengths[dim] for dim in dims)
-            predictor = intercept + pt.dot(age_data[:, None], slope[None, :])
+            age_mean = np.array([age.mean()])
+            intercept = intercept + pt.dot(age_mean, slope[None, :])
+            predictor = intercept + pt.dot(age_data[:, None] - age_mean, slope[None, :])
             lam = pm.Deterministic("lam", pt.exp(pt.broadcast_to(predictor, shape)), dims=dims)
             shape_predictor = pt.broadcast_to(shape_intercept[None, :], shape)
             alpha = pm.Deterministic("alpha", pt.exp(shape_predictor), dims=dims)

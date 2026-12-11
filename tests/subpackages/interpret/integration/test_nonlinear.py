@@ -179,7 +179,6 @@ def test_competing_risks_summary_keeps_cause_labels(competing_risks_data, mock_p
         competing_risks_data,
         family="exponential",
         priors={"rate": 0.25},
-        center_predictors=False,
     )
     model.set_alias({"mu": {"mu": "event_rate"}})
     idata = model.fit(draws=4, chains=1, random_seed=42)
@@ -207,7 +206,6 @@ def test_numeric_vector_summary_keeps_response_components(vector_counts, mock_py
         vector_counts,
         family=VectorNormal("vector_normal", likelihood, "identity"),
         priors={"rate": 0.3},
-        center_predictors=False,
     )
     model.set_alias({"mu": {"mu": "mean"}, "c1_c2": "outcome"})
     idata = model.fit(draws=4, chains=1, random_seed=42)

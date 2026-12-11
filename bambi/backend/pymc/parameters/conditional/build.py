@@ -6,6 +6,7 @@ import pytensor.tensor as pt
 import scipy.sparse as sp
 
 from bambi.backend.pymc.coords import coords_for_coefficients
+from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.nonlinear import build_nonlinear_predictor
 from bambi.backend.pymc.terms import (
     build_common_term,
@@ -15,7 +16,6 @@ from bambi.backend.pymc.terms import (
     build_intercept_term,
     build_smooth_term,
 )
-from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.info import CommonTermInfo, GroupSpecificTermInfo
 from bambi.backend.pymc.transform import transforms_registry
 from bambi.backend.pymc.utils import INVERSE_LINKS
@@ -113,13 +113,11 @@ def build_additive_predictor(
     """Build the sum of formula terms before applying a parameter's inverse link."""
     parameter = parameter_info.parameter
     value = 0
-    center_predictors = parameter.intercept_term and parameter.center_predictors
 
     if parameter_info.common_terms or parameter.intercept_term:
         value += _build_common_and_intercept(
             common_terms=parameter_info.common_terms,
             intercept_term=parameter.intercept_term,
-            center=center_predictors,
             param_spec=param_spec,
             model=model,
         )
@@ -179,14 +177,13 @@ def _build_offset_terms(offset_terms: tuple[CommonTermInfo, ...], model: pm.Mode
 def _build_common_and_intercept(
     common_terms: tuple[CommonTermInfo, ...],
     intercept_term: CommonTerm | None,
-    center: bool,
     param_spec: ParamSpec,
     model: pm.Model,
 ) -> pt.Variable:
-    # Build common terms, then build intercept
     ndim = 0 if param_spec.coefs_dim is None else 1
     ensure_ndim = _ENSURE_NDIM_MAPPING[ndim]
     data_mean = None
+    centered = False
     params = None
     intercept_contribution = 0
     common_contribution = 0
@@ -194,32 +191,34 @@ def _build_common_and_intercept(
     if common_terms:
         data_list = []
         param_list = []
-
-        # To center data without `.eval` on pytensor data.
-        data_np_list = []
+        training_columns = []
 
         for term_info in common_terms:
             data, param = build_common_term(term_info, param_spec, model)
             data_list.append(_ensure_2d(data))
-            data_np = np.asarray(term_info.term.data, dtype=pytensor.config.floatX)
-            data_np_list.append(data_np.reshape((len(data_np), -1)))
+            if intercept_term:
+                training_data = np.asarray(term_info.term.data, dtype=pytensor.config.floatX)
+                training_columns.append(training_data.reshape((len(training_data), -1)))
             param_list.append(ensure_ndim(param))
 
         params = pt.concatenate(param_list, axis=0)  # (p, ) or (p, K)
         data = pt.concatenate(data_list, axis=1)  # (n, p)
 
-        if center:
+        if intercept_term:
             # Keep the training mean fixed for out-of-sample predictions.
-            data_mean = np.concatenate(data_np_list, axis=1).mean(0)
-            data = data - data_mean
-
-        # (n, ) or (n, K)
-        common_contribution = pt.dot(data, params)
+            data_mean = np.concatenate(training_columns, axis=1).mean(axis=0)
 
     if intercept_term:
-        intercept_contribution = ensure_ndim(
-            build_intercept_term(intercept_term, data_mean, params, param_spec, model)
+        intercept, centered = build_intercept_term(
+            intercept_term, data_mean, params, param_spec, model
         )
+        intercept_contribution = ensure_ndim(intercept)
+
+    if common_terms:
+        if centered:
+            data = data - data_mean
+        # (n, ) or (n, K)
+        common_contribution = pt.dot(data, params)
 
     return intercept_contribution + common_contribution
 

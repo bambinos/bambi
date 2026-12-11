@@ -1,11 +1,28 @@
 import numpy as np
+import pandas as pd
 import pymc as pm
 import pytensor.tensor as pt
 
 import bambi as bmb
 from bambi.backend.pymc.links import logit, probit
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
+
+
+def test_probability_slopes_are_scaled_jointly_with_an_explicit_prior():
+    data = pd.DataFrame({"y": [1, 0, 2, 3], "x": [9, 9, 11, 11], "z": [1, 5, 1, 5]})
+    formula = bmb.Formula("y ~ x", "psi ~ x + z")
+    model = bmb.Model(formula, data, family="zero_inflated_poisson")
+    terms = model.parameters["psi"].common_terms
+    factor = 1 / np.sqrt(1 + 10**2 + (3 / 2) ** 2)
+    np.testing.assert_allclose(terms["x"].prior.args["sigma"], factor)
+    np.testing.assert_allclose(terms["z"].prior.args["sigma"], factor / 2)
+
+    priors = {"psi": {"x": bmb.Prior("Normal", mu=0, sigma=2)}}
+    model = bmb.Model(formula, data, family="zero_inflated_poisson", priors=priors)
+    terms = model.parameters["psi"].common_terms
+    np.testing.assert_allclose(terms["x"].prior.args["sigma"], 2)
+    np.testing.assert_allclose(terms["z"].prior.args["sigma"], 1 / np.sqrt(2**2 + 3**2))
 
 
 class TestMixturePrior(ModelComparison):
@@ -33,9 +50,9 @@ class TestMixturePrior(ModelComparison):
             observed = pm.Data("n1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
@@ -83,18 +100,16 @@ class TestModeledMixture(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             psi_data = pm.Data("psi_y3_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 
-            psi_intercept = pm.Normal(
-                "psi_Intercept_centered", np.float64(0.25), np.float64(1), shape=()
-            )
+            psi_intercept = pm.Normal("psi_Intercept", np.float64(0.25), np.float64(1), shape=())
             psi_slope = pm.Normal("psi_y3", np.float64(0), np.float64(0.75), shape=())
-            pm.Deterministic("psi_Intercept", psi_intercept - pt.sum(z_mean * psi_slope[None]))
+            psi_intercept = psi_intercept + pt.sum(z_mean * psi_slope[None])
             psi_predictor = psi_intercept + pt.dot(psi_data[:, None] - z_mean, psi_slope[None])
             mixture_probability = cls.inverse_link(psi_predictor)
             psi = pm.Deterministic("psi", mixture_probability, dims="__obs__")
@@ -120,9 +135,7 @@ class TestFixedMixture(ModelComparison):
             "y2": bmb.Prior("Normal", mu=0, sigma=0.5),
             "psi": 0.65,
         }
-        return bmb.Model(
-            formula, data, family="zero_inflated_poisson", priors=priors, center_predictors=False
-        )
+        return bmb.Model(formula, data, family="zero_inflated_poisson", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -137,7 +150,7 @@ class TestFixedMixture(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mean = pt.exp(predictor)
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 

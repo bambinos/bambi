@@ -69,14 +69,16 @@ def test_scaling_uses_observations_without_response_metadata(prior_model, family
 def test_group_specific_slope_scales_like_common_slope(prior_model, sleepstudy):
     """Test group-specific slope scales match the corresponding common slope."""
     model = prior_model("Reaction ~ Days + (0 + Days | Subject)", sleepstudy)
+    mu = model.parameters["mu"]
+    original_group_prior = mu.group_specific_terms["Days|Subject"].prior
 
     scale_priors(model)
 
-    mu = model.parameters["mu"]
     group_scale = mu.group_specific_terms["Days|Subject"].prior.args["sigma"]
 
     # The group-specific hyperprior inherits the common slope scale.
     assert group_scale.args["sigma"] == pytest.approx(mu.common_terms["Days"].prior.args["sigma"])
+    assert original_group_prior.args["sigma"].args["sigma"] == 1
 
 
 def test_multicolumn_logistic_prior_scales_each_column(prior_model):
@@ -114,6 +116,22 @@ def test_binomial_dose_by_site_interaction_uses_unit_scale(prior_model, binomial
     # The categorical interaction uses unit scales rather than the numeric slope scale.
     np.testing.assert_allclose(interaction.args["sigma"], [1, 1])
     assert slope.args["sigma"] == pytest.approx(np.sqrt(3 / 8))
+
+
+@pytest.mark.parametrize("link", ["logit", "probit"])
+def test_probability_slope_scales_are_moderated_jointly(prior_model, link):
+    data = pd.DataFrame({"y": [0, 1, 1, 0], "x": [9, 9, 11, 11], "z": [1, 5, 1, 5]})
+    model = prior_model("y ~ x + z", data, "bernoulli")
+    model.family.link = {"p": link}
+    original_prior = model.parameters["p"].common_terms["x"].prior
+
+    scale_priors(model)
+
+    slopes = model.parameters["p"].common_terms
+    factor = 1 / np.sqrt(1 + 10**2 + 1.5**2)
+    assert slopes["x"].prior.args["sigma"] == pytest.approx(factor)
+    assert slopes["z"].prior.args["sigma"] == pytest.approx(factor / 2)
+    assert original_prior.args["sigma"] == 1
 
 
 def test_grouped_smooth_scales_each_linear_basis_on_its_own_rows(prior_model, grouped_smooth_data):

@@ -4,7 +4,7 @@ import pytensor.tensor as pt
 
 import bambi as bmb
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestFixedParameters(ModelComparison):
@@ -102,20 +102,16 @@ class TestModeledScale(ModelComparison):
             sigma_data = pm.Data("sigma_y3_data", z, dims="__obs__")
             observed = pm.Data("y1_data", y, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(2), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(2), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(1), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             mean = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 
             nu = pm.Data("nu", 7)
-            sigma_intercept = pm.Normal(
-                "sigma_Intercept_centered", np.float64(0), np.float64(0.5), shape=()
-            )
+            sigma_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(0.5), shape=())
             sigma_slope = pm.Normal("sigma_y3", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic(
-                "sigma_Intercept", sigma_intercept - pt.sum(z_mean * sigma_slope[None])
-            )
+            sigma_intercept = sigma_intercept + pt.sum(z_mean * sigma_slope[None])
             sigma_predictor = sigma_intercept + pt.dot(
                 sigma_data[:, None] - z_mean, sigma_slope[None]
             )
@@ -163,18 +159,16 @@ class TestModeledNu(ModelComparison):
             nu_data = pm.Data("nu_y3_data", z, dims="__obs__")
             observed = pm.Data("y1_data", y, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(2), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(2), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(1), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             mean = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 
             sigma = pm.Data("sigma", 0.5)
-            nu_intercept = pm.Normal(
-                "nu_Intercept_centered", np.float64(2), np.float64(0.5), shape=()
-            )
+            nu_intercept = pm.Normal("nu_Intercept", np.float64(2), np.float64(0.5), shape=())
             nu_slope = pm.Normal("nu_y3", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic("nu_Intercept", nu_intercept - pt.sum(z_mean * nu_slope[None]))
+            nu_intercept = nu_intercept + pt.sum(z_mean * nu_slope[None])
             nu_predictor = nu_intercept + pt.dot(nu_data[:, None] - z_mean, nu_slope[None])
             nu_value = cls.inverse_link(nu_predictor)
             nu = pm.Deterministic("nu", nu_value, dims="__obs__")
@@ -208,7 +202,7 @@ class TestModeledParameters(ModelComparison):
                 "y3": bmb.Prior("Normal", mu=0, sigma=0.25),
             },
         }
-        return bmb.Model(formula, data, family="t", priors=priors, center_predictors=False)
+        return bmb.Model(formula, data, family="t", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -226,17 +220,19 @@ class TestModeledParameters(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(2), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(1), shape=())
-            mean = intercept + x_data * slope
+            mean = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", mean, dims="__obs__")
 
             sigma_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(0.5), shape=())
             sigma_slope = pm.Normal("sigma_y3", np.float64(0), np.float64(0.25), shape=())
-            sigma_predictor = sigma_intercept + sigma_data * sigma_slope
+            sigma_predictor = centered_linear_predictor(
+                sigma_intercept, sigma_data, sigma_slope, z.mean()
+            )
             sigma_value = pt.exp(sigma_predictor)
             sigma = pm.Deterministic("sigma", sigma_value, dims="__obs__")
             nu_intercept = pm.Normal("nu_Intercept", np.float64(2), np.float64(0.5), shape=())
             nu_slope = pm.Normal("nu_y3", np.float64(0), np.float64(0.25), shape=())
-            nu_predictor = nu_intercept + nu_data * nu_slope
+            nu_predictor = centered_linear_predictor(nu_intercept, nu_data, nu_slope, z.mean())
             nu_value = pt.exp(nu_predictor)
             nu = pm.Deterministic("nu", nu_value, dims="__obs__")
             pm.StudentT("y1", nu=nu, mu=mu, sigma=sigma, observed=observed, dims="__obs__")

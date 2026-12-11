@@ -538,10 +538,10 @@ class TestStereotypeParameters(ModelComparison):
             alpha_z_data = pm.Data("alpha_z_data", z, dims="__obs__")
             alpha_slope = pm.Normal("alpha_z", np.zeros(3), np.ones(3), dims="y_dim_reduced")
             alpha_intercept = pm.Normal(
-                "alpha_Intercept_centered", np.zeros(3), np.ones(3), dims="y_dim_reduced"
+                "alpha_Intercept", np.zeros(3), np.ones(3), dims="y_dim_reduced"
             )
             adjustment = pt.dot(np.array([z.mean()]), alpha_slope[None, :])
-            pm.Deterministic("alpha_Intercept", alpha_intercept - adjustment, dims="y_dim_reduced")
+            alpha_intercept = alpha_intercept + adjustment
             centered = alpha_z_data[:, None] - np.array([z.mean()])
             alpha_values = alpha_intercept[None, :] + pt.dot(centered, alpha_slope[None, :])
             alpha_values = pt.broadcast_to(

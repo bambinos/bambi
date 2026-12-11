@@ -52,3 +52,17 @@ def test_plot_priors_selects_requested_term():
         # Close only figures created by this test.
         for number in set(plt.get_fignums()) - existing_figures:
             plt.close(number)
+
+
+def test_plot_priors_skips_a_wrapped_flat_intercept():
+    data = pd.DataFrame({"y": [1.0, 2.0, 3.0], "x": [1.0, 2.0, 3.0]})
+    model = bmb.Model("y ~ x", data, priors={"Intercept": bmb.Prior("Flat")})
+    model.build()
+
+    existing_figures = set(plt.get_fignums())
+    try:
+        collection = model.plot_priors(var_names=["Intercept", "x"], draws=10, random_seed=42)
+        assert set(collection.viz["plot"].data_vars) == {"x"}
+    finally:
+        for number in set(plt.get_fignums()) - existing_figures:
+            plt.close(number)

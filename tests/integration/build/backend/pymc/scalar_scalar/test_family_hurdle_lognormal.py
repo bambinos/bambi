@@ -5,7 +5,7 @@ import pytensor.tensor as pt
 import bambi as bmb
 from bambi.backend.pymc.links import cloglog, logit
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPriors(ModelComparison):
@@ -33,9 +33,9 @@ class TestPriors(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
@@ -87,30 +87,24 @@ class TestModeledScale(ModelComparison):
             sigma_data = pm.Data("sigma_y3_data", z, dims="__obs__")
             psi_data = pm.Data("psi_y3_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
-            sigma_intercept = pm.Normal(
-                "sigma_Intercept_centered", np.float64(0), np.float64(0.5), shape=()
-            )
+            sigma_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(0.5), shape=())
             sigma_slope = pm.Normal("sigma_y3", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic(
-                "sigma_Intercept", sigma_intercept - pt.sum(z_mean * sigma_slope[None])
-            )
+            sigma_intercept = sigma_intercept + pt.sum(z_mean * sigma_slope[None])
             sigma_predictor = sigma_intercept + pt.dot(
                 sigma_data[:, None] - z_mean, sigma_slope[None]
             )
             sigma_value = pt.exp(sigma_predictor)
             sigma = pm.Deterministic("sigma", sigma_value, dims="__obs__")
 
-            psi_intercept = pm.Normal(
-                "psi_Intercept_centered", np.float64(0.25), np.float64(1), shape=()
-            )
+            psi_intercept = pm.Normal("psi_Intercept", np.float64(0.25), np.float64(1), shape=())
             psi_slope = pm.Normal("psi_y3", np.float64(0), np.float64(0.75), shape=())
-            pm.Deterministic("psi_Intercept", psi_intercept - pt.sum(z_mean * psi_slope[None]))
+            psi_intercept = psi_intercept + pt.sum(z_mean * psi_slope[None])
             psi_predictor = psi_intercept + pt.dot(psi_data[:, None] - z_mean, psi_slope[None])
             mixture_probability = cls.inverse_link(psi_predictor)
             psi = pm.Deterministic("psi", mixture_probability, dims="__obs__")
@@ -137,9 +131,7 @@ class TestFixedScale(ModelComparison):
             "sigma": 0.7,
             "psi": 0.65,
         }
-        return bmb.Model(
-            formula, data, family="hurdle_lognormal", priors=priors, center_predictors=False
-        )
+        return bmb.Model(formula, data, family="hurdle_lognormal", priors=priors)
 
     @staticmethod
     def make_pymc_model(data):
@@ -154,7 +146,7 @@ class TestFixedScale(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             sigma = pm.Data("sigma", 0.7)

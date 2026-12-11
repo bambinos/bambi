@@ -20,9 +20,7 @@ class TestInverseSquaredLink(ModelComparison):
             "Intercept": bmb.Prior("HalfNormal", sigma=1),
             "n1": bmb.Prior("HalfNormal", sigma=0.5),
         }
-        model = bmb.Model(
-            formula, data, family="wald", link=cls.link, priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="wald", link=cls.link, priors=priors)
         return model
 
     @classmethod
@@ -80,9 +78,9 @@ class TestFixedShape(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
@@ -132,18 +130,16 @@ class TestModeledShape(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             z_data = pm.Data("lam_y3_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu_value = pt.exp(predictor)
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
 
-            lam_intercept = pm.Normal(
-                "lam_Intercept_centered", np.float64(0), np.float64(0.5), shape=()
-            )
+            lam_intercept = pm.Normal("lam_Intercept", np.float64(0), np.float64(0.5), shape=())
             lam_slope = pm.Normal("lam_y3", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic("lam_Intercept", lam_intercept - pt.sum(z_mean * lam_slope[None]))
+            lam_intercept = lam_intercept + pt.sum(z_mean * lam_slope[None])
             lam_predictor = lam_intercept + pt.dot(z_data[:, None] - z_mean, lam_slope[None])
             lam_value = pt.exp(lam_predictor)
             lam = pm.Deterministic("lam", lam_value, dims="__obs__")

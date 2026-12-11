@@ -12,7 +12,7 @@ def _gaussian_draws(request):
     sigma = request.param
 
     priors = {"sigma": sigma} if sigma is not None else None
-    model = bmb.Model("y ~ x", data, priors=priors, center_predictors=False)
+    model = bmb.Model("y ~ x", data, priors=priors)
     model.build()
 
     dims = ("chain", "draw")

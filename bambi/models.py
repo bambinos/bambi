@@ -136,12 +136,8 @@ class Model:
         keyed by component name (e.g. `{"mu": True, "sigma": False}`) for per-parameter
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
-    center_predictors : bool, optional
-        If `True` (default), and if there is an intercept in the common terms, the data is
-        centered by subtracting the mean. The centering is undone after sampling to provide
-        the actual intercept in all conditional parameters that have an intercept. Note
-        that this changes the interpretation of the prior on the intercept because it refers
-        to the intercept of the centered data.
+    center_predictors : bool, optional, deprecated
+        This argument has no effect. Bambi automatically centers predictors when possible.
     extra_namespace : dict, optional
         Additional user supplied variables with transformations or data to include in the
         environment where the formula is evaluated. Defaults to `None`.
@@ -160,11 +156,19 @@ class Model:
         dropna=False,
         auto_scale=True,
         noncentered=True,
-        center_predictors=True,
+        center_predictors=None,
         extra_namespace=None,
     ):
         if not isinstance(data, pd.DataFrame):
             raise ValueError("'data' must be a pandas DataFrame.")
+
+        if center_predictors is not None:
+            warnings.warn(
+                "'center_predictors' is deprecated and has no effect. Bambi automatically "
+                "centers predictors when possible.",
+                FutureWarning,
+                stacklevel=2,
+            )
 
         # attributes that are set later
         self.parameters = {}
@@ -178,7 +182,6 @@ class Model:
         self.formula = formula
         self.noncentered = noncentered
         self.potentials = potentials
-        self.center_predictors = center_predictors
 
         # Prevent modification of user-suplied priors.
         priors = {} if priors is None else deepcopy(priors)
@@ -1494,8 +1497,8 @@ class Model:
     def compute_log_prior(self, idata, inplace=True):
         """Compute the model's log-prior at the posterior draws.
 
-        Group-specific priors are evaluated on the coefficient scale for both
-        centered and non-centered parameterizations.
+        Evaluating a conditional prior requires draws for the variables it depends on,
+        such as group-level hyperparameters.
 
         Parameters
         ----------

@@ -139,10 +139,6 @@ class Conditional(ABC):
     def label(self):
         return self.alias or self.name
 
-    @property
-    def center_predictors(self):
-        return self.spec.center_predictors
-
     def add_common_terms(self, priors):
         for name, term in self.design.common.terms.items():
             if is_hsgp_term(term):

@@ -10,10 +10,11 @@ from bambi.families.builtin import (
     StudentT,
     VonMises,
 )
-from bambi.parameters import MarginalParameter
+from bambi.parameters import ConditionalParameter, MarginalParameter
 from bambi.priors.prior import Prior
 
 _NORMAL_STD = 2.5
+_PROBABILITY_LINKS = ("logit", "probit")
 
 
 def _safe_inverse_std(x, context, axis=None):
@@ -44,7 +45,7 @@ def _is_bernoulli_and_sigmoid_like(model):
     if not is_bernoulli_like:
         return False
 
-    is_sigmoid_like = getattr(model.family.link.get("p"), "name", None) in ("logit", "probit")
+    is_sigmoid_like = getattr(model.family.link.get("p"), "name", None) in _PROBABILITY_LINKS
     return is_sigmoid_like
 
 
@@ -128,13 +129,55 @@ def _scale_marginal_parameters(model, response_std):
         ):
             response_level_n = len(model.response_term.levels)
             mu = np.round(np.linspace(-2, 2, num=response_level_n - 1), 2)
-            threshold.prior.update(mu=mu, sigma=1, transform="ordered")
+            threshold.prior = threshold.prior.update(
+                mu=mu, sigma=1, transform="ordered", inplace=False
+            )
 
 
-def _scale_common_normal(model, term, response_std, common_priors):
-    mu, sigma = _get_common_term_stats(term, model, response_std)
-    common_priors[term.name] = {"mu": mu, "sigma": sigma}
-    term.prior.update(mu=mu, sigma=sigma)
+def _moderate_common_scales(common_terms, common_priors):
+    if not common_priors:
+        return
+
+    slope_scales_at_mean = np.hstack(
+        [
+            common_terms[name].data.mean(axis=0) * args["sigma"]
+            for name, args in common_priors.items()
+        ]
+    )
+    # With tau=1, the slope contribution at the training means has prior variance below one.
+    variance_at_mean = np.sum(slope_scales_at_mean**2)
+    factor = 1 / np.sqrt(1 + variance_at_mean)
+    for args in common_priors.values():
+        args["sigma"] = args["sigma"] * factor
+
+
+def _scale_auxiliary_probability_priors(model):
+    for name, parameter in model.parameters.items():
+        if (
+            not isinstance(parameter, ConditionalParameter)
+            or parameter.is_parent
+            or parameter.is_nonlinear
+            or parameter.intercept_term is None
+            or model.family.link[name].name not in _PROBABILITY_LINKS
+        ):
+            continue
+
+        common_terms = parameter.common_terms
+        common_priors = {}
+        for term_name, term in common_terms.items():
+            if term.prior.auto_scale and term.prior.name == "Normal":
+                if all(component.kind == "categoric" for component in term.components):
+                    sigma = 1.0
+                else:
+                    sigma = _safe_inverse_std(
+                        term.data, context=f"common term '{term.name}'", axis=0
+                    )
+                common_priors[term_name] = {"mu": 0, "sigma": sigma}
+
+        _moderate_common_scales(common_terms, common_priors)
+        for term_name, args in common_priors.items():
+            term = common_terms[term_name]
+            term.prior = term.prior.update(**args, inplace=False)
 
 
 def _scale_intercept_normal(model, term, intercept_stats):
@@ -143,7 +186,7 @@ def _scale_intercept_normal(model, term, intercept_stats):
     else:
         mu, sigma = intercept_stats
 
-    term.prior.update(mu=mu, sigma=sigma)
+    term.prior = term.prior.update(mu=mu, sigma=sigma, inplace=False)
 
 
 def _scale_group_specific_half_normal(term, intercept_stats, response_std):
@@ -158,17 +201,20 @@ def _scale_group_specific_half_normal(term, intercept_stats, response_std):
         sigma = np.zeros(data_as_common.shape[1])
         for i, value in enumerate(data_as_common.T):
             sigma[i] = _get_normal_slope_sigma(value, response_std)
-    term.prior.args["sigma"].update(sigma=np.squeeze(np.atleast_1d(sigma)))
+    prior = term.prior.update(inplace=False)
+    prior.args["sigma"].update(sigma=np.squeeze(np.atleast_1d(sigma)))
+    term.prior = prior
 
 
 def _scale_smooth_term_normal(term, response_std, intercept_stats):
     """Scale priors for a smooth term's constant, linear and curvature components."""
     prior = term.prior
+    updates = {}
 
     constant = prior.get("constant")
     if isinstance(constant, Prior) and constant.auto_scale and constant.name == "Normal":
         mu, sigma = intercept_stats
-        constant.update(mu=mu, sigma=sigma)
+        updates["constant"] = constant.update(mu=mu, sigma=sigma, inplace=False)
 
     # Not all smooth terms have a linear component.
     linear = prior.get("linear")
@@ -186,13 +232,18 @@ def _scale_smooth_term_normal(term, response_std, intercept_stats):
                 )
                 for i in range(len(term.by_levels))
             ]
-        linear.update(mu=0, sigma=linear_sigma)
+        updates["linear"] = linear.update(mu=0, sigma=linear_sigma, inplace=False)
 
     curvature = prior["curvature"]
     if isinstance(curvature, Prior) and curvature.auto_scale and curvature.name == "Normal":
         sigma = curvature.args.get("sigma")
         if isinstance(sigma, Prior) and sigma.name == "HalfNormal" and sigma.auto_scale:
-            sigma.update(sigma=response_std)
+            curvature = curvature.update(inplace=False)
+            curvature.args["sigma"].update(sigma=response_std)
+            updates["curvature"] = curvature
+
+    if updates:
+        term.prior = prior | updates
 
 
 def scale_priors(model):
@@ -210,8 +261,10 @@ def scale_priors(model):
 
     # Scale marginal parameters
     _scale_marginal_parameters(model, response_std)
+    _scale_auxiliary_probability_priors(model)
 
-    main_parameter = model.parameters[model.family.likelihood.parent]
+    parent = model.family.likelihood.parent
+    main_parameter = model.parameters[parent]
     if main_parameter.is_nonlinear:
         return
 
@@ -220,11 +273,19 @@ def scale_priors(model):
     common_priors = {}
 
     # Scale common terms.
-    for term in main_parameter.common_terms.values():
+    for name, term in common_terms.items():
         auto_scale = getattr(term.prior, "auto_scale", False)
         is_normal = getattr(term.prior, "name", None) == "Normal"
         if auto_scale and is_normal:
-            _scale_common_normal(model, term, response_std, common_priors)
+            mu, sigma = _get_common_term_stats(term, model, response_std)
+            common_priors[name] = {"mu": mu, "sigma": sigma}
+
+    if has_intercept and model.family.link[parent].name in _PROBABILITY_LINKS:
+        _moderate_common_scales(common_terms, common_priors)
+
+    for name, args in common_priors.items():
+        term = common_terms[name]
+        term.prior = term.prior.update(**args, inplace=False)
 
     # Statistics common to both intercept and group-specific terms
     intercept_stats = _get_normal_intercept_stats(

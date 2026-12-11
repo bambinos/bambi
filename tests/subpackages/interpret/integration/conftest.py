@@ -55,7 +55,7 @@ def nonlinear_interpret_fixture(mock_pymc_sample):
         },
         "b": bmb.Prior("Normal", mu=0, sigma=1),
     }
-    model = bmb.Model(formula, data, priors=priors, center_predictors=False)
+    model = bmb.Model(formula, data, priors=priors)
     idata = model.fit(draws=4, chains=2, random_seed=1234)
     posterior = idata.posterior.to_dataset().copy(deep=True)
     # Fix the response surface to 1 + 0.4 * z + 2 * exp(-x) for every draw.

@@ -4,7 +4,7 @@ import pytensor.tensor as pt
 
 import bambi as bmb
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, centered_linear_predictor
 
 
 class TestPriors(ModelComparison):
@@ -32,9 +32,9 @@ class TestPriors(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
@@ -81,21 +81,17 @@ class TestModeledAsymmetry(ModelComparison):
             x_data = pm.Data("y2_data", x, dims="__obs__")
             z_data = pm.Data("kappa_y3_data", z, dims="__obs__")
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(1), shape=())
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            pm.Deterministic("Intercept", intercept - pt.sum(x_mean * slope[None]))
+            intercept = intercept + pt.sum(x_mean * slope[None])
             predictor = intercept + pt.dot(x_data[:, None] - x_mean, slope[None])
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             b = pm.Data("b", 0.7)
 
-            kappa_intercept = pm.Normal(
-                "kappa_Intercept_centered", np.float64(0), np.float64(0.5), shape=()
-            )
+            kappa_intercept = pm.Normal("kappa_Intercept", np.float64(0), np.float64(0.5), shape=())
             kappa_slope = pm.Normal("kappa_y3", np.float64(0), np.float64(0.25), shape=())
-            pm.Deterministic(
-                "kappa_Intercept", kappa_intercept - pt.sum(z_mean * kappa_slope[None])
-            )
+            kappa_intercept = kappa_intercept + pt.sum(z_mean * kappa_slope[None])
             kappa_predictor = kappa_intercept + pt.dot(z_data[:, None] - z_mean, kappa_slope[None])
             kappa_value = cls.inverse_link(kappa_predictor)
             kappa = pm.Deterministic("kappa", kappa_value, dims="__obs__")
@@ -125,9 +121,7 @@ class TestModeledScale(ModelComparison):
             },
             "kappa": 1.5,
         }
-        model = bmb.Model(
-            formula, data, family="asymmetriclaplace", priors=priors, center_predictors=False
-        )
+        model = bmb.Model(formula, data, family="asymmetriclaplace", priors=priors)
         return model
 
     @staticmethod
@@ -145,12 +139,12 @@ class TestModeledScale(ModelComparison):
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
-            predictor = intercept + x_data * slope
+            predictor = centered_linear_predictor(intercept, x_data, slope, x.mean())
             mu = pm.Deterministic("mu", predictor, dims="__obs__")
 
             b_intercept = pm.Normal("b_Intercept", np.float64(0), np.float64(0.5), shape=())
             b_slope = pm.Normal("b_y3", np.float64(0), np.float64(0.25), shape=())
-            b_predictor = b_intercept + z_data * b_slope
+            b_predictor = centered_linear_predictor(b_intercept, z_data, b_slope, z.mean())
             b_value = pt.exp(b_predictor)
             b = pm.Deterministic("b", b_value, dims="__obs__")
             kappa = pm.Data("kappa", 1.5)

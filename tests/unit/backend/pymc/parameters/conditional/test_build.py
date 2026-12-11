@@ -33,7 +33,7 @@ def test_conditional_parameter_inverse_link_and_offset(family_name, name, is_par
     """Conditional parameters apply the inverse link after summing common terms and offsets."""
     data = pd.DataFrame({"x": [1.0, 2.0, 3.0], "exposure": [0.2, 0.4, 0.6]})
     design = design_matrices("1 + x + offset(exposure)", data)
-    spec = SimpleNamespace(center_predictors=False, noncentered=True)
+    spec = SimpleNamespace(noncentered=True)
     prior = Prior("Normal", mu=0, sigma=1)
     parameter = ConditionalParameter(
         name, design, {"Intercept": prior, "x": prior}, spec, is_parent=is_parent
@@ -61,7 +61,7 @@ def test_additive_predictor_with_group_effects(sparse, monkeypatch):
     monkeypatch.setattr(config, "SPARSE_DOT", sparse)
     data = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0], "g": ["a", "b", "a", "b"]})
     design = design_matrices("1 + x + (1 + x | g)", data)
-    spec = SimpleNamespace(center_predictors=True, noncentered=True)
+    spec = SimpleNamespace(noncentered=True)
     prior = Prior("Normal", mu=0, sigma=1)
     group_prior = Prior("Normal", mu=0, sigma=Prior("HalfNormal", sigma=1))
     parameter = ConditionalCoefficient(
@@ -96,7 +96,7 @@ def test_nonlinear_coefficient_broadcasts_additive_predictor_over_inherited_dime
         "a",
         design_matrices("0 + x", data),
         {"x": Prior("Normal", mu=0, sigma=1)},
-        SimpleNamespace(center_predictors=False, noncentered=True),
+        SimpleNamespace(noncentered=True),
         expression=NonlinearExpression.parse("location"),
     )
     coords = {"__obs__": range(len(data)), "response_dim": ["first", "second"]}
