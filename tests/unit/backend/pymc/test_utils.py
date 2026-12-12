@@ -374,6 +374,8 @@ def test_competing_risks_distribution(distribution, reference_distribution, para
     [
         (pm.Normal, {"mu": 0.5, "sigma": 0.3}, [-2, -1, 0, 1, 2], [0.5, 1, 3.2, 4.5, 1]),
         (pm.Exponential, {"lam": 2.0}, [1, 1, 4], [1, 2.5, 2.5]),
+        # Bambi passes 'mu' and 'sigma', which are not the first arguments of pm.Gamma
+        (pm.Gamma, {"mu": 2.0, "sigma": 1.0}, [0.5, 1.5, 3.0], [1, 2, 0.5]),
     ],
 )
 def test_weighted_distribution(distribution, parameters, values, weights):
