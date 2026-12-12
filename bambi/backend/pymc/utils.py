@@ -523,13 +523,15 @@ def get_distribution_from_likelihood(likelihood):
     return get_distribution_from_prior(likelihood)
 
 
-def make_weighted_logp(dist: pm.Distribution):
+def make_weighted_logp(dist: pm.Distribution, parameter_names: list[str]):
     """Create a function to compute a weighted logp
 
     Parameters
     ----------
     dist : pm.Distribution
         The PyMC distribution for which we want to get the weighted logp.
+    parameter_names : list[str]
+        The names of the distribution parameters, in the order they are passed.
 
     Returns
     -------
@@ -540,18 +542,22 @@ def make_weighted_logp(dist: pm.Distribution):
     def logp(value, *dist_params):
         *dist_params, weights = dist_params
         weights = pt.as_tensor_variable(weights)
-        return weights * pm.logp(dist.dist(*dist_params), value)
+        parameters = dict(zip(parameter_names, dist_params, strict=True))
+        return weights * pm.logp(dist.dist(**parameters), value)
 
     return logp
 
 
 def make_weighted_distribution(dist: pm.Distribution):
-    wlogp = make_weighted_logp(dist)
     dist_args = get_dist_args(dist)
 
-    def cdist(*params):
-        *dist_params, _weights, size = params
-        return dist.dist(*dist_params, size=size)
+    def make_cdist(parameter_names):
+        def cdist(*params):
+            *dist_params, _weights, size = params
+            parameters = dict(zip(parameter_names, dist_params, strict=True))
+            return dist.dist(**parameters, size=size)
+
+        return cdist
 
     # Get distribution name in a safe way.
     rv_op = getattr(dist, "rv_op", None)
@@ -565,28 +571,31 @@ def make_weighted_distribution(dist: pm.Distribution):
         # Distribution.dist is the method that handles the parameters and with this approach
         # we are sure that we use it.
         def __new__(cls, name, weights, **kwargs):
-            # Get parameter values in the order required by the distribution as they are passed
-            # by position to `pm.CustomDist`
-            dist_params = [kwargs.pop(arg) for arg in dist_args if arg in kwargs]
+            # Parameters are passed by position to `pm.CustomDist`, and by name to the
+            # distribution, as they may not be its leading arguments (e.g. 'mu' and 'sigma' in
+            # `pm.Gamma`).
+            parameter_names = [arg for arg in dist_args if arg in kwargs]
+            dist_params = [kwargs.pop(arg) for arg in parameter_names]
             return pm.CustomDist(
                 name,
                 *dist_params,
                 weights,
-                logp=wlogp,
-                dist=cdist,
+                logp=make_weighted_logp(dist, parameter_names),
+                dist=make_cdist(parameter_names),
                 class_name=class_name,
                 **kwargs,
             )
 
         @classmethod
         def dist(cls, **kwargs):
-            dist_params = [kwargs.pop(arg) for arg in dist_args if arg in kwargs]
+            parameter_names = [arg for arg in dist_args if arg in kwargs]
+            dist_params = [kwargs.pop(arg) for arg in parameter_names]
             weights = 1 if "weights" not in kwargs else kwargs.pop("weights")
             return pm.CustomDist.dist(
                 *dist_params,
                 weights,
-                logp=wlogp,
-                dist=cdist,
+                logp=make_weighted_logp(dist, parameter_names),
+                dist=make_cdist(parameter_names),
                 class_name=class_name,
                 **kwargs,
             )
