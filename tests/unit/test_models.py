@@ -70,6 +70,20 @@ def test_prepare_data_requires_complete_rows_for_all_count_columns(response_data
         prepare_data(data, formula, parameters, dropna=True)
 
 
+def test_get_covariates_includes_variables_in_nested_calls():
+    """Test covariates that only appear inside nested calls or operations are found."""
+    data = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "x": [1.0, 2.0, 3.0, 4.0],
+            "z": [0.5, 1.0, 0.0, 2.0],
+            "g": ["a", "b", "a", "b"],
+        }
+    )
+    model = bmb.Model("y ~ np.log(x + 1) + scale(I(z**2)) + (1 | g)", data)
+    assert model.get_covariates().tolist() == ["g", "x", "z"]
+
+
 def test_prior_predictive_accepts_single_var_name(mocker):
     data = pd.DataFrame({"y": [1, 3, 2], "height_cm": [150, 175, 160]})
     model = bmb.Model("y ~ height_cm", data)

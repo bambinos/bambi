@@ -15,7 +15,6 @@ from arviz_plots import plot_dist
 from arviz_stats import bayesian_r2, residual_r2
 from formulae.matrices import ResponseMatrix
 from formulae.terms.call import Call
-from formulae.terms.call_resolver import LazyVariable
 
 from bambi.backend import PyMCModel
 from bambi.config import config
@@ -491,18 +490,11 @@ class Model:
         for term in terms.values():
             if hasattr(term, "components"):
                 for component in term.components:
-                    # If the component is a function call, look for relevant argument names
+                    # If the component is a function call, look for the variables in its
+                    # arguments, including those nested in other calls or operations,
+                    # e.g. `np.log(x + 1)`
                     if isinstance(component, Call):
-                        # Add variable names passed as unnamed arguments
-                        covariates.extend(
-                            arg.name for arg in component.call.args if isinstance(arg, LazyVariable)
-                        )
-                        # Add variable names passed as named arguments
-                        covariates.extend(
-                            kwarg_value.name
-                            for kwarg_value in component.call.kwargs.values()
-                            if isinstance(kwarg_value, LazyVariable)
-                        )
+                        covariates.extend(component.var_names)
                     else:
                         covariates.append(component.name)
             elif hasattr(term, "factor"):
