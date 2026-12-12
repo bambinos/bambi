@@ -3,7 +3,7 @@ import pymc as pm
 import pytensor.tensor as pt
 
 from bambi.backend.pymc.coords import coords_for_coefficients
-from bambi.backend.pymc.utils import get_distribution_from_prior
+from bambi.backend.pymc.utils import GLOBAL_PRIOR_ARGS, get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.families.types import ParamSpec
@@ -73,8 +73,17 @@ def build_common_term(
     param_dims = tuple(param_coords)
     param_shape = tuple(len(coord) for coord in param_coords.values())
 
-    # Makes sure arguments are of the shape implied by dims and their coords
-    kwargs = {name: shape_prior_arg(value, param_shape) for name, value in term.prior.args.items()}
+    # Makes sure arguments are of the shape implied by dims and their coords,
+    # while keeping scalar global hyperparameters unbroadcasted.
+    global_args = GLOBAL_PRIOR_ARGS.get(term.prior.name, ())
+    kwargs = {
+        name: (
+            value.reshape(())
+            if name in global_args and value.size == 1
+            else shape_prior_arg(value, param_shape)
+        )
+        for name, value in term.prior.args.items()
+    }
     dist = get_distribution_from_prior(term.prior)
 
     with model:

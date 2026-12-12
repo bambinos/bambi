@@ -7,7 +7,11 @@ from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
-from bambi.backend.pymc.utils import get_distribution_from_prior, loc_scale_transform
+from bambi.backend.pymc.utils import (
+    GLOBAL_PRIOR_ARGS,
+    get_distribution_from_prior,
+    loc_scale_transform,
+)
 from bambi.priors.prior import Prior
 from bambi.families.types import ParamSpec
 
@@ -154,7 +158,11 @@ def build_distribution(
                 model=model,
             )
         else:
-            kwargs[name] = shape_prior_arg(value, shape)
+            global_args = GLOBAL_PRIOR_ARGS.get(prior.name, ())
+            if name in global_args and value.size == 1:
+                kwargs[name] = value.reshape(())
+            else:
+                kwargs[name] = shape_prior_arg(value, shape)
 
     effective_noncentered = prior.noncentered if prior.noncentered is not None else noncentered
 

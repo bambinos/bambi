@@ -528,3 +528,36 @@ def test_horseshoe_registers_hierarchy_and_coefficient_dimensions():
     assert model.named_vars_to_dims["beta_lam"] == ("coefficient",)
     assert model.named_vars_to_dims["beta_raw"] == ("coefficient",)
     assert model.named_vars_to_dims["beta"] == ("coefficient",)
+
+
+def test_horseshoe_explicit_global_args_remain_scalar():
+    """Explicit global Horseshoe/RegularizedHorseshoe args keep scalar global scale shapes."""
+    import pandas as pd
+
+    import bambi as bmb
+
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(rng.normal(size=(30, 4)), columns=["y", "x1", "x2", "x3"])
+    term = "c(x1, x2, x3)"
+
+    model_hs = bmb.Model(
+        f"y ~ {term}", data, priors={term: bmb.Prior("Horseshoe", tau_nu=3, lam_nu=1)}
+    )
+    model_hs.build()
+    assert tuple(model_hs.backend.model[f"{term}_tau"].shape.eval()) == ()
+    assert tuple(model_hs.backend.model[f"{term}_lam"].shape.eval()) == (3,)
+
+    model_rhs = bmb.Model(
+        f"y ~ {term}",
+        data,
+        priors={
+            term: bmb.Prior(
+                "RegularizedHorseshoe", tau_nu=3, tau_sigma=1, slab_nu=4, slab_scale=2
+            )
+        },
+    )
+    model_rhs.build()
+    assert tuple(model_rhs.backend.model[f"{term}_tau"].shape.eval()) == ()
+    assert tuple(model_rhs.backend.model[f"{term}_c2_raw"].shape.eval()) == ()
+    assert tuple(model_rhs.backend.model[f"{term}_lam"].shape.eval()) == (3,)
+
