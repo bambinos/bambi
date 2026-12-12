@@ -199,8 +199,14 @@ def scale_priors(model):
     if isinstance(model.family, (Gaussian, StudentT)):
         response = model.response_term
         observed = response.data
-        if response.is_censored or response.is_truncated or response.is_constrained:
-            # The remaining columns contain censoring statuses or bounds, not observations.
+        if (
+            response.is_censored
+            or response.is_truncated
+            or response.is_constrained
+            or response.is_weighted
+        ):
+            # The remaining columns contain censoring statuses, bounds, or weights,
+            # not observations.
             observed = observed[:, 0]
         response_mean = np.mean(observed)
         response_std = np.std(observed)

@@ -46,12 +46,18 @@ def prior_model():
         ("gaussian", "censored(y, status)"),
         ("gaussian", "truncated(y, lb=0, ub=100)"),
         ("t", "constrained(y, ub=100)"),
+        ("gaussian", "weighted(y, w)"),
     ],
 )
 def test_scaling_uses_observations_without_response_metadata(prior_model, family, response):
-    """Test response metadata does not affect data-based prior scaling."""
+    """Test response metadata, such as bounds or weights, does not affect prior scaling."""
     data = pd.DataFrame(
-        {"y": [2, 4, 6, 8], "x": [-2, -2, 2, 2], "status": ["none", "left", "none", "right"]}
+        {
+            "y": [2, 4, 6, 8],
+            "x": [-2, -2, 2, 2],
+            "status": ["none", "left", "none", "right"],
+            "w": [10, 20, 30, 40],
+        }
     )
     model = prior_model(f"{response} ~ x", data, family)
 
