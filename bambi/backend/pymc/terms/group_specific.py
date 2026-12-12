@@ -7,7 +7,11 @@ from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
-from bambi.backend.pymc.utils import GLOBAL_PRIOR_ARGS, get_distribution_from_prior
+from bambi.backend.pymc.utils import (
+    GLOBAL_PRIOR_ARGS,
+    get_distribution_from_prior,
+    loc_scale_transform,
+)
 from bambi.priors.prior import Prior
 from bambi.families.types import ParamSpec
 
@@ -165,11 +169,17 @@ def build_distribution(
     if effective_noncentered and any(isinstance(v, pt.TensorVariable) for v in kwargs.values()):
         # non-centered is only relevant when distribution arguments are random variables.
         if prior.name == "Normal" and isinstance(kwargs.get("sigma", None), pt.TensorVariable):
-            sigma = kwargs["sigma"]
+            # A transformation handles the non-centered transformation
+            # If needed, offsets are incorporated later in the so called sampling model.
             with model:
-                offset = pm.Normal(label + "_offset", mu=0, sigma=1, dims=dims)
-                model.__bambi_attrs__["offset_names"].add(label + "_offset")
-                rv = pm.Deterministic(label, offset * sigma, dims=dims)
+                rv = pm.Normal(
+                    label,
+                    mu=kwargs.get("mu", 0),
+                    sigma=kwargs["sigma"],
+                    dims=dims,
+                    transform=loc_scale_transform,
+                )
+            model.__bambi_attrs__["offset_terms"].append(label)
             return rv
 
         raise NotImplementedError(

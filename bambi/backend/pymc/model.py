@@ -8,6 +8,7 @@ from importlib.metadata import version
 import numpy as np
 import pandas as pd
 import pymc as pm
+import pytensor.tensor as pt
 import xarray as xr
 from arviz_stats import thin
 from pymc.backends.arviz import apply_function_over_dataset, coords_and_dims_for_inferencedata
@@ -112,13 +113,13 @@ class PyMCModel:
             | coords["response_coords_cutpoints_reduced"]
         )
         model.__bambi_attrs__ = {
+            "offset_terms": [],
             "response_ndim": self.spec.family.RESPONSE_NDIM,
             "response_coords_data": coords["response_coords_data"],
             "response_coords": coords["response_coords"],
             "response_coords_reduced": coords["response_coords_reduced"],
             "response_coords_cutpoints": coords["response_coords_cutpoints"],
             "response_coords_cutpoints_reduced": coords["response_coords_cutpoints_reduced"],
-            "offset_names": set(),
         }
 
         parameter_values = {}
@@ -188,7 +189,7 @@ class PyMCModel:
 
         # NOTE: Methods return different types of objects (idata, approximation, and dictionary)
         if inference_method == "vi":
-            result = self._run_vi(random_seed=random_seed, **kwargs)
+            result = self._run_vi(omit_offsets=omit_offsets, random_seed=random_seed, **kwargs)
         elif inference_method == "laplace":
             result = self._run_laplace(
                 draws=draws,
@@ -224,6 +225,7 @@ class PyMCModel:
         prior_only=False,
         random_seed=None,
     ):
+        model = self._sampling_model(omit_offsets)
         if prior_only:
             unobserved_rvs_names = []
             flat_rvs = []
@@ -231,12 +233,12 @@ class PyMCModel:
             likelihood_parameter_names = {
                 parameter.label for parameter in self.spec.parameters.values()
             }
-            for unobserved in self.model.unobserved_RVs:
+            for unobserved in model.unobserved_RVs:
                 if isinstance(unobserved.owner.op, (FlatRV, HalfFlatRV)):
                     flat_rvs.append(unobserved.name)
                 else:
                     is_likelihood_param = unobserved.name in likelihood_parameter_names
-                    is_deterministic = unobserved in self.model.deterministics
+                    is_deterministic = unobserved in model.deterministics
                     if is_deterministic and (
                         is_likelihood_param
                         or unobserved.name in intermediate_nonlinear_parameter_names
@@ -258,15 +260,16 @@ class PyMCModel:
                     ", ".join(flat_rvs),
                 )
         elif var_names is None:
-            variables = self.model.unobserved_RVs + self.model.observed_RVs
+            variables = model.unobserved_RVs + model.observed_RVs
             var_names = pm.util.get_default_varnames(
                 [variable.name for variable in variables], include_transformed=False
             )
 
         if omit_offsets:
-            var_names = [
-                name for name in var_names if name not in self.model.__bambi_attrs__["offset_names"]
-            ]
+            offset_names = {
+                f"{label}_offset" for label in self.model.__bambi_attrs__["offset_terms"]
+            }
+            var_names = [name for name in var_names if name not in offset_names]
 
         if omit_group_specific:
             group_specific_var_names = [
@@ -283,7 +286,7 @@ class PyMCModel:
             idata = pm.sample_prior_predictive(
                 draws=draws,
                 var_names=var_names,
-                model=self.model,
+                model=model,
                 random_seed=random_seed,
             )
 
@@ -292,6 +295,21 @@ class PyMCModel:
             getattr(idata, group).attrs["modeling_interface_version"] = __version__
 
         return idata
+
+    def _sampling_model(self, omit_offsets: bool) -> pm.Model:
+        """Clone the model only when sampling needs offset deterministics."""
+        offset_terms = self.model.__bambi_attrs__["offset_terms"]
+        if omit_offsets or not offset_terms:
+            return self.model
+
+        with pm.model.fgraph.clone_model(self.model) as model:
+            for label in offset_terms:
+                coefficient = model[label]
+                transform = model.rvs_to_transforms[coefficient]
+                offset = transform.forward(coefficient, *coefficient.owner.inputs)
+                dims = model.named_vars_to_dims.get(label)
+                pm.Deterministic(f"{label}_offset", offset, dims=dims)
+        return model
 
     def graph(self, formatting="plain"):
         return pm.model_to_graphviz(model=self.model, formatting=formatting)
@@ -338,28 +356,9 @@ class PyMCModel:
         parameters_names = [param.label for param in self.spec.conditional_parameters.values()]
         responses_names = get_response_prediction_names(self.spec.response_term, kind)
 
-        # If group-specific offsets are discarded, we add them back.
-        # They are needed for the computation of deterministics (model parameters).
-        posterior = as_dataset(idata["posterior"])
-        offset_values = {}
-        for parameter_info in self._conditional_info.values():
-            for term_info in parameter_info.group_specific_terms:
-                term = term_info.term
-                term_label = term.label
-                offset_name = f"{term_label}_offset"
-                if (
-                    offset_name in self.model.__bambi_attrs__["offset_names"]
-                    and offset_name not in posterior
-                ):
-                    sigma_name = term.hyperprior_alias.get("sigma", "sigma")
-                    offset_values[offset_name] = (
-                        posterior[term_label] / posterior[f"{term_label}_{sigma_name}"]
-                    )
-
         if data is None:
             self._predict_in_sample(
                 idata,
-                offset_values,
                 parameters_names,
                 responses_names,
                 include_group_specific,
@@ -371,7 +370,6 @@ class PyMCModel:
             self._predict_out_of_sample(
                 idata,
                 data,
-                offset_values,
                 parameters_names,
                 responses_names,
                 include_group_specific,
@@ -398,35 +396,10 @@ class PyMCModel:
         if "log_likelihood" in idata:
             del idata["log_likelihood"]
 
-        posterior = as_dataset(idata["posterior"])
-
-        offset_values = {}
-        for parameter_info in self._conditional_info.values():
-            for term_info in parameter_info.group_specific_terms:
-                term = term_info.term
-                term_label = term.label
-                offset_name = f"{term_label}_offset"
-                if (
-                    offset_name in self.model.__bambi_attrs__["offset_names"]
-                    and offset_name not in posterior
-                ):
-                    sigma_name = term.hyperprior_alias.get("sigma", "sigma")
-                    offset_values[offset_name] = (
-                        posterior[term_label] / posterior[f"{term_label}_{sigma_name}"]
-                    )
-
-        trace = idata
-        if offset_values:
-            trace = idata.copy()
-            trace["posterior"] = posterior.assign(offset_values)
-
         if data is None:
-            self._compute_log_likelihood_in_sample(trace, progressbar)
+            self._compute_log_likelihood_in_sample(idata, progressbar)
         else:
-            self._compute_log_likelihood_out_of_sample(trace, data, progressbar)
-
-        if offset_values:
-            idata["log_likelihood"] = as_dataset(trace["log_likelihood"])
+            self._compute_log_likelihood_out_of_sample(idata, data, progressbar)
 
         idata["log_likelihood"] = as_dataset(idata["log_likelihood"]).assign_attrs(
             modeling_interface="bambi", modeling_interface_version=__version__
@@ -441,30 +414,24 @@ class PyMCModel:
         if not inplace:
             idata = deepcopy(idata)
 
-        # Reproduce PyMC's compute_log_prior logic so we can exclude posterior variables
-        # that do not correspond to free random variables, such as omitted offsets.
-        model = self.model
-        untransformed_model = remove_value_transforms(model)
+        # Evaluate the prior on the scale of the stored draws.
+        untransformed_model = remove_value_transforms(self.model)
         coords, dims = coords_and_dims_for_inferencedata(untransformed_model)
 
-        deterministic_names = {deterministic.name for deterministic in model.deterministics}
+        # PyMC's helper requires every free RV. Select the RVs with draws to support subsets.
         posterior = as_dataset(idata["posterior"])
-        target_rvs = [
-            rv
-            for rv in untransformed_model.free_RVs
-            if rv.name not in deterministic_names and rv.name in posterior
-        ]
+        target_rvs = [rv for rv in untransformed_model.free_RVs if rv.name in posterior]
         target_names = [rv.name for rv in target_rvs]
+
         value_vars = [untransformed_model.rvs_to_values[rv] for rv in target_rvs]
+        input_dtypes = {var.name: var.dtype for var in value_vars}
 
         elemwise_logprior_fn = untransformed_model.compile_fn(
             inputs=value_vars,
             outs=untransformed_model.logp(vars=target_rvs, sum=False),
             on_unused_input="ignore",
         )
-        input_dataset = posterior[target_names].astype(
-            {value_var.name: value_var.type.dtype for value_var in value_vars}, copy=False
-        )
+        input_dataset = posterior[target_names].astype(input_dtypes, copy=False)
         logdens = apply_function_over_dataset(
             elemwise_logprior_fn,
             input_dataset,
@@ -490,7 +457,6 @@ class PyMCModel:
     def _predict_in_sample(
         self,
         idata,
-        offset_values,
         parameters_names,
         responses_names,
         include_group_specific,
@@ -498,10 +464,7 @@ class PyMCModel:
         kind,
         progressbar,
     ) -> None:
-        if offset_values:
-            posterior_for_prediction = as_dataset(idata["posterior"]).assign(offset_values)
-        else:
-            posterior_for_prediction = as_dataset(idata["posterior"])
+        posterior_for_prediction = as_dataset(idata["posterior"])
 
         model = self.model
         if not include_group_specific:
@@ -565,7 +528,6 @@ class PyMCModel:
         self,
         idata,
         data: pd.DataFrame,
-        offset_values,
         parameters_names,
         responses_names,
         include_group_specific,
@@ -581,7 +543,7 @@ class PyMCModel:
         if kind in ("response", "response_conditional", "time_and_cause"):
             var_names += responses_names
 
-        trace = as_dataset(idata["posterior"]).assign(offset_values)
+        trace = as_dataset(idata["posterior"])
 
         model, group_specific_state = _clone_model_with_group_specific_state(
             self._group_specific_state, self.model
@@ -714,8 +676,9 @@ class PyMCModel:
         sampler_backend,
         **kwargs,
     ):
+        model = self._sampling_model(omit_offsets)
         vars_to_sample = pm.util.get_default_varnames(
-            self.model.unobserved_value_vars, include_transformed=False
+            model.unobserved_value_vars, include_transformed=False
         )
         vars_to_sample = [variable.name for variable in vars_to_sample]
 
@@ -730,19 +693,12 @@ class PyMCModel:
             ]
             vars_to_sample = [var for var in vars_to_sample if var not in response_parameter_names]
 
-        if omit_offsets:
-            vars_to_sample = [
-                var
-                for var in vars_to_sample
-                if var not in self.model.__bambi_attrs__["offset_names"]
-            ]
-
         # pm.sample routes nuts settings via kwargs.pop("nuts", {}); only inject when provided
         # to avoid passing nuts=None which causes pm.sample's internal nuts_kwargs.copy() to fail.
         if nuts is not None:
             kwargs["nuts"] = nuts
 
-        with self.model:
+        with model:
             try:
                 idata = pm.sample(
                     draws=draws,
@@ -779,17 +735,6 @@ class PyMCModel:
                 else:
                     raise
 
-        if omit_offsets:
-            # Nutpie can still return the non-centered auxiliary variables.
-            posterior = as_dataset(idata["posterior"])
-            offset_vars = [
-                name
-                for name in posterior.data_vars
-                if name in self.model.__bambi_attrs__["offset_names"]
-            ]
-            if offset_vars:
-                idata["posterior"] = posterior.drop_vars(offset_vars)
-
         for group in idata.children:
             idata[group] = as_dataset(idata[group]).assign_attrs(
                 modeling_interface="bambi", modeling_interface_version=__version__
@@ -797,8 +742,8 @@ class PyMCModel:
 
         return idata
 
-    def _run_vi(self, random_seed, **kwargs):
-        with self.model:
+    def _run_vi(self, omit_offsets, random_seed, **kwargs):
+        with self._sampling_model(omit_offsets):
             self.vi_approx = pm.fit(random_seed=random_seed, **kwargs)
         return self.vi_approx
 
@@ -822,32 +767,28 @@ class PyMCModel:
         -------
         A DataTree containing the posterior draws.
         """
-        with self.model:
-            maps = pm.find_MAP()
-            n_maps = deepcopy(maps)
+        map_model = self.model
+        offset_terms = self.model.__bambi_attrs__["offset_terms"]
+        if offset_terms:
+            # find_MAP omits transform Jacobians. Include the change of variables
+            # for group coefficients so it finds the mode on the offset scale.
+            with pm.model.fgraph.clone_model(self.model) as map_model:
+                for label in offset_terms:
+                    coefficient = map_model[label]
+                    transform = map_model.rvs_to_transforms[coefficient]
+                    log_jac = transform.log_jac_det(coefficient, *coefficient.owner.inputs)
+                    pm.Potential(f"{label}_offset__jacobian", pt.sum(log_jac))
 
-            # Remove deterministics for parent parameters
-            n_maps = {
-                key: value
-                for key, value in n_maps.items()
-                if key not in self.spec.family.likelihood.params
-            }
-
-            for m in maps:
-                if pm.util.is_transformed_name(m):
-                    untransformed_name = pm.util.get_untransformed_name(m)
-                    if untransformed_name in n_maps:
-                        n_maps.pop(untransformed_name)
-
-            hessian = pm.find_hessian(n_maps)
+        maps = pm.find_MAP(model=map_model)
+        point = {var.name: maps[var.name] for var in self.model.value_vars}
+        # PyMC includes the transform Jacobians when computing the Hessian.
+        hessian = pm.find_hessian(point, model=self.model)
 
         if np.linalg.det(hessian) == 0:
             raise np.linalg.LinAlgError("Singular matrix. Use mcmc or vi method")
 
         cov = np.linalg.inv(hessian)
-        modes = np.concatenate(
-            [np.atleast_1d(maps[value_var.name]) for value_var in self.model.value_vars]
-        )
+        modes = np.concatenate([value.ravel() for value in point.values()])
 
         samples = np.random.multivariate_normal(modes, cov, size=draws)
 
@@ -857,7 +798,7 @@ class PyMCModel:
         intermediate_nonlinear_parameter_names = self._intermediate_nonlinear_parameter_names
         idata = _posterior_samples_to_idata(
             samples,
-            self.model,
+            self._sampling_model(omit_offsets),
             excluded_var_names=response_parameter_names
             + list(intermediate_nonlinear_parameter_names),
         )
@@ -871,15 +812,6 @@ class PyMCModel:
                     progressbar=False,
                 )
             idata["posterior"] = posterior
-
-        if omit_offsets:
-            posterior = as_dataset(idata["posterior"])
-            offset_vars = [
-                var
-                for var in posterior.data_vars
-                if var in self.model.__bambi_attrs__["offset_names"]
-            ]
-            idata["posterior"] = posterior.drop_vars(offset_vars)
 
         return idata
 

@@ -7,6 +7,7 @@ import pytensor.tensor as pt
 from pymc.distributions.dist_math import check_parameters, normal_lccdf
 from pymc.distributions.distribution import support_point
 from pymc.distributions.shape_utils import _change_dist_size, rv_size_is_none
+from pymc.logprob.transforms import Transform
 from pytensor.tensor.special import softmax
 
 from bambi.backend.pymc.links import (
@@ -16,6 +17,34 @@ from bambi.backend.pymc.links import (
     logit,
     probit,
 )
+
+
+class LocScaleTransform(Transform):
+    """Map a coefficient to a standardized offset for sampling.
+
+    The last two inputs to the random variable give its location and scale.
+    The backward map returns the coefficient in its original units.
+    """
+
+    name = "locscale"
+    ndim_supp = 0
+
+    def forward(self, value, *inputs):
+        location = inputs[-2]
+        scale = inputs[-1]
+        return (value - location) / scale
+
+    def backward(self, value, *inputs):
+        location = inputs[-2]
+        scale = inputs[-1]
+        return location + scale * value
+
+    def log_jac_det(self, value, *inputs):
+        scale = pt.broadcast_to(inputs[-1], value.shape)
+        return pt.log(pt.abs(scale))
+
+
+loc_scale_transform = LocScaleTransform()
 
 
 def loglogistic_logp(value, mu, alpha):

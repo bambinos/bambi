@@ -11,7 +11,7 @@ from scipy.sparse import csr_matrix
 import bambi as bmb
 from bambi.backend.pymc.utils import make_weighted_distribution
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison
+from tests.integration.build.backend.pymc.helpers import ModelComparison, noncentered_normal
 
 from bambi.transformations import CCSpline, CRSpline, HSGP, TPSpline, censored
 
@@ -650,20 +650,12 @@ class TestCommonGroupSlopes(ModelComparison):
 
             subject_intercept_scale = pm.HalfNormal("1|Subject_sigma", intercept_scale, shape=())
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", slope_scale, shape=())
-            subject_intercepts_offset = pm.Normal(
-                "1|Subject_offset", mu=0, sigma=1, dims="Subject_dim"
-            )
-            subject_slopes_offset = pm.Normal(
-                "Days|Subject_offset", mu=0, sigma=1, dims="Subject_dim"
-            )
 
-            subject_intercepts_value = subject_intercepts_offset * subject_intercept_scale
-            subject_intercepts = pm.Deterministic(
-                "1|Subject", subject_intercepts_value, dims="Subject_dim"
+            subject_intercepts = noncentered_normal(
+                "1|Subject", subject_intercept_scale, dims="Subject_dim"
             )
-            subject_slopes_value = subject_slopes_offset * subject_slope_scale
-            subject_slopes = pm.Deterministic(
-                "Days|Subject", subject_slopes_value, dims="Subject_dim"
+            subject_slopes = noncentered_normal(
+                "Days|Subject", subject_slope_scale, dims="Subject_dim"
             )
             group_effect = subject_intercepts[subject] + subject_slopes[subject] * days_data
 
@@ -710,13 +702,9 @@ class TestGroupSlopesNoIntercept(ModelComparison):
             slope = pm.Normal("Days", np.float64(0), slope_scale, shape=())
 
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", slope_scale, shape=())
-            subject_slopes_offset = pm.Normal(
-                "Days|Subject_offset", mu=0, sigma=1, dims="Subject_dim"
-            )
 
-            subject_slopes_value = subject_slopes_offset * subject_slope_scale
-            subject_slopes = pm.Deterministic(
-                "Days|Subject", subject_slopes_value, dims="Subject_dim"
+            subject_slopes = noncentered_normal(
+                "Days|Subject", subject_slope_scale, dims="Subject_dim"
             )
             mu_value = days_data * slope + subject_slopes[subject] * days_data
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
@@ -765,13 +753,9 @@ class TestFullCategoricalGroupEffects(ModelComparison):
             condition_means = pm.Normal("condition", np.zeros(2), scales, dims="condition_dim")
 
             study_scale = pm.HalfNormal("condition|study_sigma", scales, dims="condition_dim")
-            study_means_offset = pm.Normal(
-                "condition|study_offset", mu=0, sigma=1, dims=("study_dim", "condition_dim")
-            )
 
-            study_means_value = study_means_offset * study_scale
-            study_means = pm.Deterministic(
-                "condition|study", study_means_value, dims=("study_dim", "condition_dim")
+            study_means = noncentered_normal(
+                "condition|study", study_scale, dims=("study_dim", "condition_dim")
             )
             design_matrix = design.reshape((design.shape[0], -1))
             common_effect = pt.dot(design_matrix, condition_means)
@@ -824,16 +808,12 @@ class TestTreatmentCodedGroupEffects(ModelComparison):
 
             study_intercept_scale = pm.HalfNormal("1|study_sigma", intercept_scale, shape=())
             study_contrast_scale = pm.HalfNormal("condition|study_sigma", scales, dims=dim)
-            study_intercepts_offset = pm.Normal("1|study_offset", mu=0, sigma=1, dims="study_dim")
-            study_contrasts_offset = pm.Normal(
-                "condition|study_offset", mu=0, sigma=1, dims=("study_dim", dim)
-            )
 
-            study_intercepts_value = study_intercepts_offset * study_intercept_scale
-            study_intercepts = pm.Deterministic("1|study", study_intercepts_value, dims="study_dim")
-            study_contrasts_value = study_contrasts_offset * study_contrast_scale
-            study_contrasts = pm.Deterministic(
-                "condition|study", study_contrasts_value, dims=("study_dim", dim)
+            study_intercepts = noncentered_normal(
+                "1|study", study_intercept_scale, dims="study_dim"
+            )
+            study_contrasts = noncentered_normal(
+                "condition|study", study_contrast_scale, dims=("study_dim", dim)
             )
             group_effect = study_intercepts[study] + (study_contrasts[study] * contrast_data).sum(
                 axis=1
@@ -921,62 +901,37 @@ class TestCrossedSumContrasts(ModelComparison):
             pm.Deterministic("Intercept", intercept_value)
 
             subject_intercept_scale = pm.HalfNormal("1|subject_sigma", intercept_scale, shape=())
-            subject_intercept_offset = pm.Normal(
-                "1|subject_offset", mu=0, sigma=1, dims="subject_dim"
-            )
             subject_race_scale = pm.HalfNormal("S(race)|subject_sigma", scales[:1], dims=race_dim)
-            subject_race_offset = pm.Normal(
-                "S(race)|subject_offset", mu=0, sigma=1, dims=("subject_dim", race_dim)
-            )
             subject_object_scale = pm.HalfNormal(
                 "S(object)|subject_sigma", scales[1:2], dims=object_dim
-            )
-            subject_object_offset = pm.Normal(
-                "S(object)|subject_offset", mu=0, sigma=1, dims=("subject_dim", object_dim)
             )
             subject_interaction_scale = pm.HalfNormal(
                 "S(race):S(object)|subject_sigma", scales[2:].reshape(1, 1), dims=interaction_dims
             )
-            subject_interaction_offset = pm.Normal(
-                "S(race):S(object)|subject_offset",
-                mu=0,
-                sigma=1,
-                dims=("subject_dim", *interaction_dims),
-            )
             target_intercept_scale = pm.HalfNormal("1|target_sigma", intercept_scale, shape=())
-            target_intercept_offset = pm.Normal("1|target_offset", mu=0, sigma=1, dims="target_dim")
             target_object_scale = pm.HalfNormal(
                 "S(object)|target_sigma", scales[1:2], dims=object_dim
             )
-            target_object_offset = pm.Normal(
-                "S(object)|target_offset", mu=0, sigma=1, dims=("target_dim", object_dim)
-            )
 
-            subject_intercept_value = subject_intercept_offset * subject_intercept_scale
-            subject_intercept = pm.Deterministic(
-                "1|subject", subject_intercept_value, dims="subject_dim"
+            subject_intercept = noncentered_normal(
+                "1|subject", subject_intercept_scale, dims="subject_dim"
             )
-            subject_race_value = subject_race_offset * subject_race_scale
-            subject_race = pm.Deterministic(
-                "S(race)|subject", subject_race_value, dims=("subject_dim", race_dim)
+            subject_race = noncentered_normal(
+                "S(race)|subject", subject_race_scale, dims=("subject_dim", race_dim)
             )
-            subject_object_value = subject_object_offset * subject_object_scale
-            subject_object = pm.Deterministic(
-                "S(object)|subject", subject_object_value, dims=("subject_dim", object_dim)
+            subject_object = noncentered_normal(
+                "S(object)|subject", subject_object_scale, dims=("subject_dim", object_dim)
             )
-            subject_interaction_value = subject_interaction_offset * subject_interaction_scale
-            subject_interaction = pm.Deterministic(
+            subject_interaction = noncentered_normal(
                 "S(race):S(object)|subject",
-                subject_interaction_value,
+                subject_interaction_scale,
                 dims=("subject_dim", *interaction_dims),
             )
-            target_intercept_value = target_intercept_offset * target_intercept_scale
-            target_intercept = pm.Deterministic(
-                "1|target", target_intercept_value, dims="target_dim"
+            target_intercept = noncentered_normal(
+                "1|target", target_intercept_scale, dims="target_dim"
             )
-            target_object_value = target_object_offset * target_object_scale
-            target_object = pm.Deterministic(
-                "S(object)|target", target_object_value, dims=("target_dim", object_dim)
+            target_object = noncentered_normal(
+                "S(object)|target", target_object_scale, dims=("target_dim", object_dim)
             )
             group_effect = (
                 subject_intercept[subject]
@@ -1033,16 +988,10 @@ class TestNestedGroupIntercepts(ModelComparison):
 
             site_scale = pm.HalfNormal("1|site_sigma", intercept_scale, shape=())
             site_item_scale = pm.HalfNormal("1|site:item_sigma", intercept_scale, shape=())
-            site_intercepts_offset = pm.Normal("1|site_offset", mu=0, sigma=1, dims="site_dim")
-            item_intercepts_offset = pm.Normal(
-                "1|site:item_offset", mu=0, sigma=1, dims=("site_dim", "item_dim")
-            )
 
-            site_intercepts_value = site_intercepts_offset * site_scale
-            site_intercepts = pm.Deterministic("1|site", site_intercepts_value, dims="site_dim")
-            item_intercepts_value = item_intercepts_offset * site_item_scale
-            item_intercepts = pm.Deterministic(
-                "1|site:item", item_intercepts_value, dims=("site_dim", "item_dim")
+            site_intercepts = noncentered_normal("1|site", site_scale, dims="site_dim")
+            item_intercepts = noncentered_normal(
+                "1|site:item", site_item_scale, dims=("site_dim", "item_dim")
             )
             group_effect = site_intercepts[site] + item_intercepts.flatten()[site_item]
 
@@ -1096,12 +1045,8 @@ class TestGroupInteractions(ModelComparison):
             pm.Deterministic("Intercept", intercept_value)
 
             transmission_scale = pm.HalfNormal("hp:wt|am_sigma", scales[2], shape=())
-            transmission_slopes_offset = pm.Normal("hp:wt|am_offset", mu=0, sigma=1, dims="am_dim")
 
-            transmission_slopes_value = transmission_slopes_offset * transmission_scale
-            transmission_slopes = pm.Deterministic(
-                "hp:wt|am", transmission_slopes_value, dims="am_dim"
-            )
+            transmission_slopes = noncentered_normal("hp:wt|am", transmission_scale, dims="am_dim")
             group_effect = transmission_slopes[transmission] * interaction_data
 
             centered_design = design - means
@@ -1203,44 +1148,28 @@ class TestSparseGroupEffects(ModelComparison):
             person_scale = pm.InverseGamma(
                 "1|uid_sigma", alpha=np.float64(4), beta=np.float64(3), shape=()
             )
-            person_offset = pm.Normal("1|uid_offset", mu=0, sigma=1, dims="uid_dim")
-            person_intercept_value = person_offset * person_scale
-            person_intercept = pm.Deterministic("1|uid", person_intercept_value, dims="uid_dim")
+            person_intercept = noncentered_normal("1|uid", person_scale, dims="uid_dim")
 
             study_intercept_scale = pm.InverseGamma(
                 "1|study_sigma", alpha=np.float64(4), beta=np.float64(3), shape=()
             )
-            study_intercept_offset = pm.Normal("1|study_offset", mu=0, sigma=1, dims="study_dim")
-            study_intercept_value = study_intercept_offset * study_intercept_scale
-            study_intercept = pm.Deterministic("1|study", study_intercept_value, dims="study_dim")
+            study_intercept = noncentered_normal("1|study", study_intercept_scale, dims="study_dim")
             study_slope_scale = pm.InverseGamma(
                 "condition|study_sigma", alpha=np.float64(4), beta=np.float64(3), shape=()
             )
-            study_slope_offset = pm.Normal(
-                "condition|study_offset", mu=0, sigma=1, dims="study_dim"
-            )
-            study_slope_value = study_slope_offset * study_slope_scale
-            study_slope = pm.Deterministic("condition|study", study_slope_value, dims="study_dim")
+            study_slope = noncentered_normal("condition|study", study_slope_scale, dims="study_dim")
 
             stimulus_intercept_scale = pm.InverseGamma(
                 "1|stimulus_sigma", alpha=np.float64(4), beta=np.float64(3), shape=()
             )
-            stimulus_intercept_offset = pm.Normal(
-                "1|stimulus_offset", mu=0, sigma=1, dims="stimulus_dim"
-            )
-            stimulus_intercept_value = stimulus_intercept_offset * stimulus_intercept_scale
-            stimulus_intercept = pm.Deterministic(
-                "1|stimulus", stimulus_intercept_value, dims="stimulus_dim"
+            stimulus_intercept = noncentered_normal(
+                "1|stimulus", stimulus_intercept_scale, dims="stimulus_dim"
             )
             stimulus_slope_scale = pm.InverseGamma(
                 "condition|stimulus_sigma", alpha=np.float64(4), beta=np.float64(3), shape=()
             )
-            stimulus_slope_offset = pm.Normal(
-                "condition|stimulus_offset", mu=0, sigma=1, dims="stimulus_dim"
-            )
-            stimulus_slope_value = stimulus_slope_offset * stimulus_slope_scale
-            stimulus_slope = pm.Deterministic(
-                "condition|stimulus", stimulus_slope_value, dims="stimulus_dim"
+            stimulus_slope = noncentered_normal(
+                "condition|stimulus", stimulus_slope_scale, dims="stimulus_dim"
             )
             group_coefficients = pt.concatenate(
                 [person_intercept, study_intercept, study_slope, stimulus_intercept, stimulus_slope]
@@ -1299,13 +1228,9 @@ class TestGroupSpecificBSplines(ModelComparison):
             pm.Deterministic("Intercept", intercept_value)
 
             subject_scale = pm.HalfNormal("bs(Days, df=4)|Subject_sigma", scales, dims=basis_dim)
-            subject_curves_offset = pm.Normal(
-                "bs(Days, df=4)|Subject_offset", mu=0, sigma=1, dims=("Subject_dim", basis_dim)
-            )
 
-            subject_curves_value = subject_curves_offset * subject_scale
-            subject_curves = pm.Deterministic(
-                "bs(Days, df=4)|Subject", subject_curves_value, dims=("Subject_dim", basis_dim)
+            subject_curves = noncentered_normal(
+                "bs(Days, df=4)|Subject", subject_scale, dims=("Subject_dim", basis_dim)
             )
             group_effect = (subject_curves[subject] * design).sum(axis=1)
 
@@ -1367,9 +1292,6 @@ class TestMixedParameterizations(ModelComparison):
 
             subject_intercept_scale = pm.HalfNormal("1|Subject_sigma", np.float64(100), shape=())
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", np.float64(20), shape=())
-            subject_intercepts_offset = pm.Normal(
-                "1|Subject_offset", mu=0, sigma=1, dims="Subject_dim"
-            )
             subject_slopes = pm.StudentT(
                 "Days|Subject",
                 nu=np.full(len(subjects), 4.0),
@@ -1378,9 +1300,8 @@ class TestMixedParameterizations(ModelComparison):
                 dims="Subject_dim",
             )
 
-            subject_intercepts_value = subject_intercepts_offset * subject_intercept_scale
-            subject_intercepts = pm.Deterministic(
-                "1|Subject", subject_intercepts_value, dims="Subject_dim"
+            subject_intercepts = noncentered_normal(
+                "1|Subject", subject_intercept_scale, dims="Subject_dim"
             )
             group_effect = subject_intercepts[subject] + subject_slopes[subject] * days_data
 
@@ -1607,13 +1528,7 @@ class TestDistributionalGroupEffects(ModelComparison):
             pm.Deterministic("Intercept", intercept_value)
 
             subject_intercept_scale = pm.HalfNormal("1|Subject_sigma", intercept_scale, shape=())
-            subject_intercept_offset = pm.Normal(
-                "1|Subject_offset", mu=0, sigma=1, dims="Subject_dim"
-            )
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", slope_scale, shape=())
-            subject_slope_offset = pm.Normal(
-                "Days|Subject_offset", mu=0, sigma=1, dims="Subject_dim"
-            )
 
             scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
             subject_scale_sd = pm.HalfNormal("sigma_1|Subject_sigma", np.float64(1), shape=())
@@ -1621,13 +1536,11 @@ class TestDistributionalGroupEffects(ModelComparison):
                 "sigma_1|Subject", np.zeros(len(subjects)), subject_scale_sd, dims="Subject_dim"
             )
 
-            subject_intercepts_value = subject_intercept_offset * subject_intercept_scale
-            subject_intercepts = pm.Deterministic(
-                "1|Subject", subject_intercepts_value, dims="Subject_dim"
+            subject_intercepts = noncentered_normal(
+                "1|Subject", subject_intercept_scale, dims="Subject_dim"
             )
-            subject_slopes_value = subject_slope_offset * subject_slope_scale
-            subject_slopes = pm.Deterministic(
-                "Days|Subject", subject_slopes_value, dims="Subject_dim"
+            subject_slopes = noncentered_normal(
+                "Days|Subject", subject_slope_scale, dims="Subject_dim"
             )
             group_effect = subject_intercepts[subject] + subject_slopes[subject] * days_data
 
@@ -2895,13 +2808,11 @@ class TestNonlinearGroupIntercepts(ModelComparison):
 
             asymptote_mean = pm.Normal("asym_Intercept", np.float64(190), np.float64(30), shape=())
             asymptote_sd = pm.HalfNormal("asym_1|tree_sigma", np.float64(30), shape=())
-            offsets = pm.Normal("asym_1|tree_offset", mu=0, sigma=1, dims="tree_dim")
             midpoint = pm.Normal("xmid", np.float64(700), np.float64(200), shape=())
             timescale_mean = np.log(350)
             timescale = pm.LogNormal("scale", timescale_mean, np.float64(0.4), shape=())
 
-            tree_effect_value = offsets * asymptote_sd
-            tree_effect = pm.Deterministic("asym_1|tree", tree_effect_value, dims="tree_dim")
+            tree_effect = noncentered_normal("asym_1|tree", asymptote_sd, dims="tree_dim")
             asym_value = asymptote_mean + tree_effect[tree]
             asymptote = pm.Deterministic("asym", asym_value, dims="__obs__")
 
@@ -3457,7 +3368,6 @@ class TestMissingPredictors(ModelComparison):
             pm.Deterministic("Intercept", intercept_value)
 
             participant_sd = pm.HalfNormal("1|uid_sigma", intercept_scale, shape=())
-            offsets = pm.Normal("1|uid_offset", mu=0, sigma=1, dims="uid_dim")
 
             beta_gender = pm.Normal("sigma_gender", np.float64(0), np.float64(1), shape=())
             scale_intercept = pm.Normal(
@@ -3467,8 +3377,7 @@ class TestMissingPredictors(ModelComparison):
             scale_intercept_value = scale_intercept - intercept_adjustment_2
             pm.Deterministic("sigma_Intercept", scale_intercept_value)
 
-            individual_effect_value = offsets * participant_sd
-            individual_effect = pm.Deterministic("1|uid", individual_effect_value, dims="uid_dim")
+            individual_effect = noncentered_normal("1|uid", participant_sd, dims="uid_dim")
             centered_design = design - means
             common_effect = intercept + pt.dot(centered_design, coefficients)
             mu_value = common_effect + individual_effect[participant]
