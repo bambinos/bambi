@@ -13,7 +13,7 @@ class Prior:
         Name of prior distribution. Must be the name of a PyMC distribution
         (e.g., `"Normal"`, `"Bernoulli"`, etc.)
     auto_scale : bool, optional
-        Whether to adjust the parameters of the prior or use them as passed. Default to `True`.
+        Whether to adjust the parameters of the prior or use them as passed. Defaults to `False`.
     dist : pymc.Distribution or callable or None, optional
         A callable that returns a valid PyMC distribution. The signature must contain `name`,
         `dims`, and `shape`, as well as its own keyworded arguments.
@@ -24,7 +24,7 @@ class Prior:
         Optional keywords specifying the parameters of the named distribution.
     """
 
-    def __init__(self, name, auto_scale=True, dist=None, noncentered=None, **kwargs):
+    def __init__(self, name, auto_scale=False, dist=None, noncentered=None, **kwargs):
         self.name = name
         self.auto_scale = auto_scale
         self.args = {}
@@ -119,8 +119,8 @@ class Prior:
 
     def __repr__(self):
         args = [repr(self.name)]
-        if not self.auto_scale:
-            args.append("auto_scale=False")
+        if self.auto_scale:
+            args.append("auto_scale=True")
 
         if self.dist is not None:
             args.append(f"dist={getattr(self.dist, '__name__', repr(self.dist))}")

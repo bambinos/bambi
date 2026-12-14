@@ -50,7 +50,7 @@ def test_builtin_family_defaults_are_independent(monkeypatch):
     # Both an existing instance and a fresh lookup retain the registered defaults.
     for family in (second, get_builtin_family("gaussian")):
         assert family.likelihood.params == ["mu", "sigma"]
-        assert family.default_priors["sigma"] == Prior("HalfNormal", sigma=1)
+        assert family.default_priors["sigma"] == Prior("HalfNormal", auto_scale=True, sigma=1)
         assert family.link["mu"].name == "identity"
 
 
@@ -97,9 +97,13 @@ def test_selected_family_configurations(name, likelihood, parent, links):
 @pytest.mark.parametrize(
     ("name", "parameter", "expected"),
     [
-        ("gaussian", "sigma", Prior("HalfNormal", sigma=1)),
+        ("gaussian", "sigma", Prior("HalfNormal", auto_scale=True, sigma=1)),
         ("t", "nu", Prior("Gamma", alpha=2, beta=0.1)),
-        ("cumulative", "threshold", Prior("Normal", mu=0, sigma=1, transform="ordered")),
+        (
+            "cumulative",
+            "threshold",
+            Prior("Normal", auto_scale=True, mu=0, sigma=1, transform="ordered"),
+        ),
         ("ordered_beta", "cut0", Prior("Normal", mu=-1, sigma=1.5)),
         ("ordered_beta", "logdelta", Prior("Normal", mu=0.3, sigma=1.1)),
         ("cure_weibull_ph", "cure", Prior("Beta", alpha=2, beta=2)),
@@ -107,6 +111,7 @@ def test_selected_family_configurations(name, likelihood, parent, links):
 )
 def test_selected_family_default_priors(name, parameter, expected):
     """Test representative prior defaults against independent expectations."""
+    # Sometimes we set `auto_scale=True`, other times we use its default `auto_scale=False`.
     family = get_builtin_family(name)
 
     assert family.default_priors[parameter] == expected

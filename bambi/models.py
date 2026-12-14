@@ -127,9 +127,8 @@ class Model:
         When `True`, rows with any missing values in either the predictors or outcome are
         automatically dropped from the dataset in a listwise manner, optional.
     auto_scale : bool, optional
-        If `True` (default), priors are automatically rescaled to the data
-        (to be weakly informative) any time default priors are used. Note that any priors
-        explicitly set by the user will always take precedence over default priors.
+        If `True` (default), scale eligible default priors using the data. Explicit
+        priors retain their supplied values unless constructed with `auto_scale=True`.
     noncentered : bool or dict[str, bool], optional
         Default parameterization for group-specific terms.
         `True` (default) uses non-centered; `False` uses centered. Can also be a `dict`

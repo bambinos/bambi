@@ -54,7 +54,7 @@ def test_build_prior_from_spec_rejects_invalid_specs(spec):
 
 def test_default_common_and_intercept_priors():
     """Test intercepts and common slopes receive the standard Normal prior."""
-    expected = Prior("Normal", mu=0, sigma=1)
+    expected = Prior("Normal", auto_scale=True, mu=0, sigma=1)
 
     assert get_default_prior("intercept") == expected
     assert get_default_prior("common") == expected
@@ -71,7 +71,7 @@ def test_default_flat_priors():
 def test_default_group_specific_priors():
     """Test group-specific priors include the expected scale hyperpriors."""
     assert get_default_prior("group_specific") == Prior(
-        "Normal", mu=0, sigma=Prior("HalfNormal", sigma=1)
+        "Normal", auto_scale=True, mu=0, sigma=Prior("HalfNormal", sigma=1)
     )
     assert get_default_prior("group_specific_flat") == Prior(
         "Normal", mu=0, sigma=Prior("HalfFlat")
@@ -114,7 +114,7 @@ def test_default_smooth_priors_match_the_basis(smooth_data, call, keys):
     assert set(priors) == keys
     assert not any(prior.auto_scale for prior in priors.values())
     assert priors["curvature"] == Prior(
-        "Normal", auto_scale=False, mu=0, sigma=Prior("HalfNormal", sigma=1)
+        "Normal", auto_scale=False, mu=0, sigma=Prior("HalfNormal", auto_scale=True, sigma=1)
     )
 
 
@@ -140,7 +140,7 @@ def test_default_smooth_hyperpriors_are_independent(smooth_data):
 
     first["curvature"].args["sigma"].update(sigma=3)
 
-    assert second["curvature"].args["sigma"] == Prior("HalfNormal", sigma=1)
+    assert second["curvature"].args["sigma"] == Prior("HalfNormal", auto_scale=True, sigma=1)
 
 
 def test_default_smooth_rejects_unknown_basis():

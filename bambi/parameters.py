@@ -40,16 +40,18 @@ class Marginal(ABC):
         """Prior used when no explicit prior is supplied."""
 
     def build_priors(self):
-        if isinstance(self.prior, Prior):
-            self.prior.auto_scale = False
-        elif isinstance(self.prior, (int, float)):
+        if isinstance(self.prior, (Prior, int, float)):
+            # If a Prior, the backend knows how to build the r.v.
+            # If a number, the backend knows how to create the constant value.
             return
-        elif self.prior is not None:
+
+        if self.prior is not None:
             raise ValueError(f"'{self.prior}' is not a valid prior.")
-        else:
-            self.prior = self.default_prior
-            if self.prior is None:
-                raise ValueError(f"The parameter '{self.name}' needs a prior.")
+
+        self.prior = self.default_prior
+
+        if self.prior is None:
+            raise ValueError(f"The parameter '{self.name}' needs a prior.")
 
 
 class MarginalParameter(Marginal):
@@ -201,19 +203,11 @@ class Conditional(ABC):
                     term.prior = get_default_prior(
                         "smooth", term=term, auto_scale=self.spec.auto_scale
                     )
-                else:
-                    for prior in term.prior.values():
-                        if isinstance(prior, Prior):
-                            prior.auto_scale = False
                 continue
 
             if isinstance(term, HSGPTerm):
                 if term.prior is None:
                     term.prior = get_default_prior("hsgp", cov_func=term.cov)
-                else:
-                    for prior in term.prior.values():
-                        if isinstance(prior, Prior):
-                            prior.auto_scale = False
                 continue
 
             if isinstance(term, GroupSpecificTerm):
@@ -226,9 +220,7 @@ class Conditional(ABC):
             if term.prior is None:
                 kind += "" if self.spec.auto_scale else "_flat"
                 term.prior = get_default_prior(kind)
-            elif isinstance(term.prior, Prior):
-                term.prior.auto_scale = False
-            else:
+            elif not isinstance(term.prior, Prior):
                 raise ValueError("'prior' must be instance of Prior or `None`.")
 
     def update_priors(self, priors):

@@ -31,7 +31,7 @@ def test_smooth_default_prior_distributions(priors):
     assert priors["curvature"] == {
         "name": "Normal",
         "mu": 0,
-        "sigma": {"name": "HalfNormal", "sigma": 1},
+        "sigma": {"name": "HalfNormal", "auto_scale": True, "sigma": 1},
     }
 
 

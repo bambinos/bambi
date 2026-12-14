@@ -356,7 +356,6 @@ class TestPriors:
         argued = bmb.Prior("Normal", mu=0, sigma=1.5)
         model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
         model.set_priors(priors={"common": keyed}, common=argued)
-        keyed.auto_scale = False
         assert model.parameters["mu"].terms["continuous2"].prior == keyed
 
     def test_set_priors_applies_bare_terms_with_several_components(self, data_random_n100):
@@ -367,7 +366,6 @@ class TestPriors:
         formula = bmb.Formula("continuous1 ~ continuous2", "sigma ~ continuous2")
         model = bmb.Model(formula, data_random_n100)
         model.set_priors(priors={"continuous2": prior})
-        prior.auto_scale = False
         assert model.parameters["mu"].terms["continuous2"].prior == prior
 
     @pytest.mark.parametrize("update", [False, True], ids=["construction", "set_priors"])
@@ -501,7 +499,6 @@ class TestPriors:
             data_random_n100,
             priors={"group_specific": gs_prior},
         )
-        gs_prior.auto_scale = False
         assert model.parameters["mu"].terms["1|binary_cat"].prior == gs_prior
 
     def test_marginal_coefficient_rejects_term_prior_dictionary(self, decay_data):
