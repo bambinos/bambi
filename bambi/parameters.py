@@ -3,7 +3,14 @@ import textwrap
 
 from bambi.defaults import get_default_prior
 from bambi.priors.prior import Prior
-from bambi.terms import CommonTerm, GroupSpecificTerm, HSGPTerm, OffsetTerm, SmoothTerm
+from bambi.terms import (
+    CommonTerm,
+    GroupSpecificTerm,
+    HSGPTerm,
+    InterceptTerm,
+    OffsetTerm,
+    SmoothTerm,
+)
 from bambi.terms.utils import is_hsgp_term, is_smooth_term
 
 
@@ -125,6 +132,7 @@ class Conditional(ABC):
             )
 
         if self.design is not None and self.design.common:
+            self.add_intercept(priors)
             self.add_common_terms(priors)
             self.add_hsgp_terms(priors)
             self.add_smooth_terms(priors)
@@ -145,25 +153,35 @@ class Conditional(ABC):
     def center_predictors(self):
         return self.spec.center_predictors
 
+    def add_intercept(self, priors):
+        term = self.design.common.terms.get("Intercept")
+        if term is not None and term.kind == "intercept":
+            prior = priors.get("Intercept")
+            if isinstance(prior, Prior) and any(
+                isinstance(arg, Prior) for arg in prior.args.values()
+            ):
+                raise ValueError(
+                    f"Trying to set hyperprior on '{term.name}'. "
+                    "Can't set a hyperprior on common effects or the intercept."
+                )
+            self.terms[term.name] = InterceptTerm(term, prior, self.prefix)
+
     def add_common_terms(self, priors):
         for name, term in self.design.common.terms.items():
-            if is_hsgp_term(term):
+            if term.kind == "intercept" or is_hsgp_term(term) or is_smooth_term(term):
                 continue
-
-            if is_smooth_term(term):
-                continue
-
-            prior = priors.get(name, priors.get("common", None))
-            if isinstance(prior, Prior):
-                if any(isinstance(x, Prior) for x in prior.args.values()):
-                    raise ValueError(
-                        f"Trying to set hyperprior on '{name}'. "
-                        "Can't set a hyperprior on common effects."
-                    )
 
             if term.kind == "offset":
                 self.terms[name] = OffsetTerm(term, self.prefix)
             else:
+                prior = priors.get(name, priors.get("common"))
+                if isinstance(prior, Prior) and any(
+                    isinstance(arg, Prior) for arg in prior.args.values()
+                ):
+                    raise ValueError(
+                        f"Trying to set hyperprior on '{name}'. "
+                        "Can't set a hyperprior on common effects or the intercept."
+                    )
                 self.terms[name] = CommonTerm(term, prior, self.prefix)
 
     def add_group_specific_terms(self, priors):
@@ -189,7 +207,7 @@ class Conditional(ABC):
             if is_smooth_term(term):
                 prior = priors.get(name, None)
                 term = SmoothTerm(term, prior, self.prefix)
-                if term.has_intercept and "Intercept" in self.design.common.terms:
+                if term.has_intercept and self.intercept_term is not None:
                     raise ValueError("Use center=True for a smooth in a model with an intercept.")
                 self.terms[name] = term
 
@@ -212,7 +230,7 @@ class Conditional(ABC):
 
             if isinstance(term, GroupSpecificTerm):
                 kind = "group_specific"
-            elif isinstance(term, CommonTerm) and term.kind == "intercept":
+            elif isinstance(term, InterceptTerm):
                 kind = "intercept"
             else:
                 kind = "common"
@@ -224,6 +242,7 @@ class Conditional(ABC):
                 raise ValueError("'prior' must be instance of Prior or `None`.")
 
     def update_priors(self, priors):
+        common_terms = self.common_terms
         common = priors.get("common")
         group_specific = priors.get("group_specific")
 
@@ -233,26 +252,21 @@ class Conditional(ABC):
             elif isinstance(term, GroupSpecificTerm):
                 if group_specific is not None:
                     term.prior = group_specific
-            elif isinstance(term, CommonTerm) and term.kind != "offset":
+            elif name in common_terms:
                 if common is not None:
                     term.prior = common
 
     @property
     def intercept_term(self):
-        for term in self.terms.values():
-            if isinstance(term, CommonTerm) and term.kind == "intercept":
-                return term
-        return None
+        term = self.terms.get("Intercept")
+        return term if isinstance(term, InterceptTerm) else None
 
     @property
     def common_terms(self):
         return {
             name: term
             for name, term in self.terms.items()
-            if isinstance(term, CommonTerm)
-            and not isinstance(term, OffsetTerm)
-            and not isinstance(term, SmoothTerm)
-            and term.kind != "intercept"
+            if isinstance(term, CommonTerm) and not isinstance(term, OffsetTerm)
         }
 
     @property

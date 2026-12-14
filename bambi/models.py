@@ -136,8 +136,8 @@ class Model:
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
     center_predictors : bool, optional
-        If `True` (default), and if there is an intercept in the common terms, the data is
-        centered by subtracting the mean. The centering is undone after sampling to provide
+        If `True` (default), center predictors in formulas that include an intercept
+        by subtracting their means. The centering is undone after sampling to provide
         the actual intercept in all conditional parameters that have an intercept. Note
         that this changes the interpretation of the prior on the intercept because it refers
         to the intercept of the centered data.
@@ -687,7 +687,8 @@ class Model:
             reported with a warning; set `bmb.config["UNUSED_PRIORS"]` to `"error"` or
             `"ignore"` to change that.
         common : Prior, int, float or None, optional
-            A prior specification to apply to all common terms included in the model.
+            A prior for the parent parameter's common terms, excluding the intercept.
+            Use `priors={"Intercept": prior}` to set the intercept prior.
         group_specific : Prior, int, float or None, optional
             A prior specification to apply to all group specific terms included in the model.
         """
@@ -1803,11 +1804,7 @@ def prepare_data(
 def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
-    priors_common = [
-        term.dist_repr(width=width - 4)
-        for term in parameter.common_terms.values()
-        if term.kind != "offset"
-    ]
+    priors_common = [term.dist_repr(width=width - 4) for term in parameter.common_terms.values()]
     if parameter.intercept_term:
         priors_common.insert(0, parameter.intercept_term.dist_repr(width=width - 4))
 
