@@ -106,6 +106,7 @@ def test_prior_noncentered_field():
 def test_prior_repr():
     """Test scalar priors have reconstructible representations."""
     prior = bmb.Prior("Normal", mu=0, sigma=1)
+    assert prior.auto_scale is False
     assert repr(prior) == "Prior('Normal', mu=0.0, sigma=1.0)"
     # Reconstruct only the representation produced by this test, using a restricted namespace.
     reconstructed = eval(repr(prior), {"Prior": bmb.Prior})
@@ -116,13 +117,13 @@ def test_prior_repr_nested_prior_and_options():
     """Test repr preserves nested priors and explicit configuration options."""
     prior = bmb.Prior(
         "Normal",
-        auto_scale=False,
+        auto_scale=True,
         noncentered=False,
         mu=0,
         sigma=bmb.Prior("HalfNormal", sigma=1),
     )
     assert repr(prior) == (
-        "Prior('Normal', auto_scale=False, noncentered=False, mu=0.0, "
+        "Prior('Normal', auto_scale=True, noncentered=False, mu=0.0, "
         "sigma=Prior('HalfNormal', sigma=1.0))"
     )
     reconstructed = eval(repr(prior), {"Prior": bmb.Prior})

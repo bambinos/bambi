@@ -135,7 +135,9 @@ BUILTIN_FAMILIES = {
         "link": {"p": "logit", "threshold": "identity"},
         "family": Cumulative,
         "default_priors": {
-            "threshold": {"name": "Normal", "mu": 0, "sigma": 1, "transform": "ordered"}
+            "threshold": {
+                "name": "Normal", "auto_scale": True, "mu": 0, "sigma": 1, "transform": "ordered"
+            }
         },
     },
     "cure_exponential": {
@@ -284,7 +286,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "sigma": "log"},
         "family": Gaussian,
-        "default_priors": {"sigma": {"name": "HalfNormal", "sigma": 1}}
+        "default_priors": {"sigma": {"name": "HalfNormal", "auto_scale": True, "sigma": 1}}
     },
     "hurdle_gamma": {
         "likelihood": {
@@ -419,7 +421,7 @@ BUILTIN_FAMILIES = {
         "link": {"mu": "identity", "sigma": "log", "nu": "log"},
         "family": StudentT,
         "default_priors": {
-            "sigma": {"name": "HalfNormal", "sigma": 1}, 
+            "sigma": {"name": "HalfNormal", "auto_scale": True, "sigma": 1},
             "nu": {"name": "Gamma", "alpha": 2, "beta": 0.1}
         },
     },
@@ -431,7 +433,7 @@ BUILTIN_FAMILIES = {
         },
         "link": {"mu": "identity", "kappa": "log"},
         "family": VonMises,
-        "default_priors": {"kappa": {"name": "HalfNormal", "sigma": 1}},
+        "default_priors": {"kappa": {"name": "HalfNormal", "auto_scale": True, "sigma": 1}},
     },
     "wald": {
         "likelihood": {

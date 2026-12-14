@@ -82,7 +82,7 @@ def test_marginal_parameter_rejects_missing_prior_for_custom_family():
 def test_marginal_coefficient_builds_prior_with_model_autoscaling_setting(auto_scale):
     """Test default coefficient priors follow the model autoscaling setting."""
     if auto_scale:
-        expected = Prior("Normal", mu=0, sigma=1)
+        expected = Prior("Normal", auto_scale=True, mu=0, sigma=1)
     else:
         expected = Prior("Flat")
 
