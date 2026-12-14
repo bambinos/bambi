@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 import bambi as bmb
-from bambi.terms import CommonTerm, GroupSpecificTerm, ResponseTerm
+from bambi.terms import CommonTerm, GroupSpecificTerm, InterceptTerm, ResponseTerm
 
 
 class TestDataAndFormula:
@@ -226,6 +226,9 @@ class TestTerms:
         model = bmb.Model("y ~ x*g + (x|s)", data)
 
         parent_parameter = model.parameters[model.family.likelihood.parent]
+        assert isinstance(parent_parameter.terms["Intercept"], InterceptTerm)
+        assert parent_parameter.intercept_term is parent_parameter.terms["Intercept"]
+        assert set(parent_parameter.common_terms) == {"x", "g", "x:g"}
         assert isinstance(parent_parameter.terms["x"], CommonTerm)
         assert isinstance(parent_parameter.terms["g"], CommonTerm)
         assert isinstance(parent_parameter.terms["x:g"], CommonTerm)
@@ -334,8 +337,6 @@ class TestPriors:
     @pytest.mark.parametrize("component", ["mu", "sigma"])
     def test_set_priors_common_key_matches_model(self, data_random_n100, component):
         """The common prior key targets the same terms at construction and update."""
-        # The "common" key must behave identically at construction and via set_priors -- including
-        # the intercept, which the `common` *argument* deliberately does not touch.
         prior = bmb.Prior("Normal", mu=0, sigma=7.5)
         priors = {"common": prior} if component == "mu" else {"sigma": {"common": prior}}
         formula = bmb.Formula("continuous1 ~ continuous2", "sigma ~ continuous2")
@@ -344,9 +345,32 @@ class TestPriors:
         via_set = bmb.Model(formula, data_random_n100)
         via_set.set_priors(priors=priors)
 
+        assert via_init.parameters[component].intercept_term.prior != prior
+        assert via_init.parameters[component].common_terms["continuous2"].prior == prior
         for name in ("Intercept", "continuous2"):
             expected = via_init.parameters[component].terms[name].prior
             assert via_set.parameters[component].terms[name].prior == expected
+
+    def test_common_prior_preserves_explicit_intercept(self, group_data):
+        """Updating common slopes leaves the intercept prior unchanged."""
+        intercept = bmb.Prior("Normal", mu=3, sigma=2)
+        slope = bmb.Prior("Normal", mu=0, sigma=1)
+        model = bmb.Model("z ~ x", group_data, priors={"Intercept": intercept})
+
+        model.set_priors(common=slope)
+
+        assert model.parameters["mu"].intercept_term.prior == intercept
+        assert model.parameters["mu"].common_terms["x"].prior == slope
+
+    def test_common_prior_includes_full_rank_factor(self, group_data):
+        """A full-rank factor remains a common term when the formula omits the intercept."""
+        prior = bmb.Prior("Normal", mu=0, sigma=2)
+        model = bmb.Model("z ~ 0 + g + x", group_data, priors={"common": prior})
+
+        mu = model.parameters["mu"]
+        assert mu.intercept_term is None
+        assert mu.common_terms["g"].prior == prior
+        assert mu.common_terms["x"].prior == prior
 
     def test_set_priors_dict_wins_over_arguments(self, data_random_n100):
         """A keyed prior takes precedence over the common argument."""
@@ -772,7 +796,10 @@ class TestRepresentations:
             nlpars=("amplitude", "noise", "rate"),
         )
         priors = {
-            "mu": {"common": bmb.Prior("Normal", mu=0, sigma=1)},
+            "mu": {
+                "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+                "common": bmb.Prior("Normal", mu=0, sigma=1),
+            },
             "amplitude": bmb.Prior("HalfNormal", sigma=2),
             "noise": bmb.Prior("HalfNormal", sigma=0.5),
             "rate": {

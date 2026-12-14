@@ -139,10 +139,11 @@ def test_conditional_build_and_update_prior_precedence(group_data):
         assert term.prior.auto_scale is False
 
 
-def test_conditional_rejects_hyperprior_for_common_slope(common_data):
-    """Test common-effect coefficients reject hierarchical priors."""
+@pytest.mark.parametrize("name", ["Intercept", "x"])
+def test_conditional_rejects_hyperprior_for_intercept_and_slope(common_data, name):
+    """The intercept and common slopes reject nested priors."""
     design = design_matrices("x", common_data)
-    priors = {"x": Prior("Normal", mu=0, sigma=Prior("HalfNormal", sigma=1))}
+    priors = {name: Prior("Normal", mu=0, sigma=Prior("HalfNormal", sigma=1))}
 
-    with pytest.raises(ValueError, match="Can't set a hyperprior on common effects"):
+    with pytest.raises(ValueError, match=f"Trying to set hyperprior on '{name}'"):
         ConditionalParameter("mu", design, priors, spec=None, is_parent=True)

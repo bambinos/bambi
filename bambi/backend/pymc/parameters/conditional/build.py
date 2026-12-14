@@ -23,7 +23,7 @@ from bambi.config import config as bmb_config
 from bambi.families import Family
 from bambi.families.types import ParamSpec
 from bambi.parameters import ConditionalParameter
-from bambi.terms import CommonTerm
+from bambi.terms import InterceptTerm
 
 from .state import (
     ConditionalInfo,
@@ -178,7 +178,7 @@ def _build_offset_terms(offset_terms: tuple[CommonTermInfo, ...], model: pm.Mode
 
 def _build_common_and_intercept(
     common_terms: tuple[CommonTermInfo, ...],
-    intercept_term: CommonTerm | None,
+    intercept_term: InterceptTerm | None,
     center: bool,
     param_spec: ParamSpec,
     model: pm.Model,
