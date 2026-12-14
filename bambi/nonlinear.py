@@ -437,9 +437,7 @@ def parameter_dependency_order(dependencies, declaration_order: Sequence[str]) -
     """
     self_dependencies = sorted(name for name, values in dependencies.items() if name in values)
     if self_dependencies:
-        raise ValueError(
-            "Nonlinear parameters cannot depend on themselves: " f"{self_dependencies}."
-        )
+        raise ValueError(f"Parameters cannot depend on themselves: {self_dependencies}.")
 
     rank = {name: index for index, name in enumerate(declaration_order)}
     state = {name: 0 for name in dependencies}
@@ -452,9 +450,7 @@ def parameter_dependency_order(dependencies, declaration_order: Sequence[str]) -
         if state[name] == 1:
             start = path.index(name)
             cycle = path[start:] + [name]
-            raise ValueError(
-                "Cycle detected between nonlinear parameters: " + " -> ".join(cycle) + "."
-            )
+            raise ValueError("Cycle detected between parameters: " + " -> ".join(cycle) + ".")
 
         state[name] = 1
         path.append(name)

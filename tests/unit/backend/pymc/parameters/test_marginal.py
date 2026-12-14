@@ -8,7 +8,7 @@ import pytest
 
 from bambi.backend.pymc.parameters.marginal import build_marginal_parameter
 from bambi.defaults import get_builtin_family
-from bambi.parameters import MarginalParameter
+from bambi.parameters import Hyperparameter, MarginalParameter
 from bambi.priors import Prior
 
 
@@ -54,6 +54,28 @@ def test_scalar_prior_squeezes_singleton_numpy_arguments():
     assert result is model["sigma"]
     assert model.named_vars_to_dims["sigma"] == ()
     assert pm.draw(result, random_seed=3).shape == ()
+
+
+@pytest.mark.parametrize(
+    ("shape", "dims"),
+    [
+        ((), ()),
+        ((1,), ("scale_dim",)),
+        ((3, 1), ("scale_dim", "scale_dim_1")),
+    ],
+)
+def test_hyperparameter_dimensions_preserve_singleton_axes(shape, dims):
+    """Hyperparameter axes retain their lengths and use the alias for dimension names."""
+    parameter = Hyperparameter("tau", Prior("HalfNormal", sigma=np.ones(shape)), None)
+    parameter.alias = "scale"
+
+    with pm.Model() as model:
+        result = build_marginal_parameter(parameter, get_builtin_family("gaussian"), model)
+
+    assert result.type.shape == shape
+    assert model.named_vars_to_dims.get("scale", ()) == dims
+    for dim, size in zip(dims, shape, strict=True):
+        assert model.coords[dim] == tuple(range(size))
 
 
 def test_reduced_cutpoint_spec_uses_full_simplex_coordinates():

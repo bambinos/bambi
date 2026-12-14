@@ -7,6 +7,7 @@ from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.families.types import ParamSpec
+from bambi.parameters import Marginal
 
 
 def flatten_data(data: pt.Variable, coords: Coords) -> pt.Variable:
@@ -29,7 +30,11 @@ def flatten_param(param: pt.Variable, term_coords: Coords, response_coords: Coor
     return param.reshape((-1,))
 
 
-def shape_prior_arg(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+def shape_prior_arg(
+    value: np.ndarray | pt.Variable, shape: tuple[int, ...]
+) -> np.ndarray | pt.Variable:
+    if isinstance(value, pt.Variable):
+        return pt.broadcast_to(value, shape)
     if value.size == 1:
         # A single numeric value applies to every coefficient, regardless of input rank.
         return np.broadcast_to(value.reshape(()), shape)
@@ -74,7 +79,11 @@ def build_common_term(
     param_shape = tuple(len(coord) for coord in param_coords.values())
 
     # Makes sure arguments are of the shape implied by dims and their coords
-    kwargs = {name: shape_prior_arg(value, param_shape) for name, value in term.prior.args.items()}
+    kwargs = {}
+    for name, value in term.prior.args.items():
+        if isinstance(value, Marginal):
+            value = model[value.label]
+        kwargs[name] = shape_prior_arg(value, param_shape)
     dist = get_distribution_from_prior(term.prior)
 
     with model:

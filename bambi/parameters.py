@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 import textwrap
 
 from bambi.defaults import get_default_prior
-from bambi.priors.prior import Prior
+from bambi.priors import Param, Prior
 from bambi.terms import (
     CommonTerm,
     GroupSpecificTerm,
@@ -59,6 +59,32 @@ class Marginal(ABC):
 
         if self.prior is None:
             raise ValueError(f"The parameter '{self.name}' needs a prior.")
+
+    @property
+    def prior_references(self):
+        return parameter_references(self.prior)
+
+
+def parameter_references(value):
+    """Return (args, key) pairs for parameter references, including those in nested priors."""
+    references = []
+    if isinstance(value, Prior):
+        value = value.args
+    if isinstance(value, dict):
+        for key, arg in value.items():
+            if isinstance(arg, (Param, Marginal)):
+                references.append((value, key))
+            elif isinstance(arg, (Prior, dict)):
+                references.extend(parameter_references(arg))
+    return references
+
+
+class Hyperparameter(Marginal):
+    """A parameter declared in `priors` and referenced by name."""
+
+    @property
+    def default_prior(self):
+        return None
 
 
 class MarginalParameter(Marginal):
@@ -210,6 +236,13 @@ class Conditional(ABC):
                 if term.has_intercept and self.intercept_term is not None:
                     raise ValueError("Use center=True for a smooth in a model with an intercept.")
                 self.terms[name] = term
+
+    @property
+    def prior_references(self):
+        references = []
+        for term in self.terms.values():
+            references.extend(parameter_references(term.prior))
+        return references
 
     def build_priors(self):
         for term in self.terms.values():
