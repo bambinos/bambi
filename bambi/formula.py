@@ -1,4 +1,5 @@
 import keyword
+from collections.abc import Iterable, Mapping, Set
 
 import formulae as fm
 
@@ -40,6 +41,10 @@ class Formula:
         write ``sigma ~ 0 + nl(0.5 * log(variance))`` for a known variance column. The inverse
         link produces its square root.
         Separately modeled nonlinear coefficients use identity links.
+    terms : mapping of str to sequences of str, optional
+        Map a predictor name to an ordered collection of numeric data columns.
+        Each name represents a single term with one coefficient per column.
+        The same columns and order are used for prediction and in additional formulas.
 
     Notes
     -----
@@ -56,6 +61,12 @@ class Formula:
 
     Examples
     --------
+    Give two sensor readings one term name and keep their column labels:
+
+    >>> formula = Formula("y ~ treatment * sensors", terms={"sensors": ["x1", "x2"]})
+    >>> formula.terms["sensors"]
+    ('x1', 'x2')
+
     Model an exponential decay with three separately modeled parameters:
 
     >>> Formula("y ~ a + b * exp(-k * x)", "a ~ 1 + z", nlpars=("a", "b", "k"))
@@ -68,9 +79,14 @@ class Formula:
     """
 
     def __init__(
-        self, formula: str, *additionals: str, nlpars: list[str] | tuple[str, ...] | None = None
+        self,
+        formula: str,
+        *additionals: str,
+        nlpars: list[str] | tuple[str, ...] | None = None,
+        terms: Mapping[str, Iterable[str]] | None = None,
     ):
         self.nlpars = self._check_nlpars(nlpars)
+        self.terms = self._check_terms(terms)
         self.main = formula
         self.additionals = additionals
         self.additionals_lhs = [self.check_additional(additional) for additional in additionals]
@@ -86,6 +102,24 @@ class Formula:
     def is_nonlinear(self):
         """Whether the formulas declare nonlinear coefficients or explicit contributions."""
         return bool(self.nlpars) or any(has_nl_wrapper(f) for f in self.get_all_formulas())
+
+    @staticmethod
+    def _check_terms(terms):
+        if terms is None:
+            return {}
+
+        if not isinstance(terms, Mapping):
+            raise TypeError("'terms' must map names to ordered collections of column names.")
+
+        # Freeze each selection so every formula sees the same columns and order.
+        result = {}
+        for name, columns in terms.items():
+            if isinstance(columns, (str, bytes, Mapping, Set)) or not isinstance(columns, Iterable):
+                raise TypeError(f"Expected an ordered collection of columns for term '{name}'.")
+
+            result[name] = tuple(columns)
+
+        return result
 
     @staticmethod
     def _check_nlpars(
@@ -133,7 +167,7 @@ class Formula:
         """
         lhs, separator, _ = additional.partition("~")
         response_formula = f"{lhs} ~ 1" if self.is_nonlinear and separator else additional
-        response = fm.model_description(response_formula).response
+        response = fm.model_description(response_formula, terms=self.terms).response
 
         if response is None:
             raise ValueError("Additional formulas must contain a response name.")
@@ -161,11 +195,31 @@ class Formula:
             middle += f", nlpars={self.nlpars!r}"
         return f"Formula({middle})"
 
+    def _terms_repr(self):
+        max_columns = 5
+        terms = []
+
+        for name, columns in self.terms.items():
+            if len(columns) <= max_columns:
+                labels = repr(columns)
+            else:
+                preview = ", ".join(repr(column) for column in columns[:max_columns])
+                labels = f"({preview}, ... {len(columns) - max_columns} more)"
+
+            terms.append(f"{name!r}: {labels}")
+
+        return "{" + ", ".join(terms) + "}"
+
     def __repr__(self):
         formulas = [self.main] + list(self.additionals)
         middle = ", ".join([f"'{formula}'" for formula in formulas])
+
         if self.nlpars:
             middle += f", nlpars={self.nlpars!r}"
+
+        if self.terms:
+            middle += f", terms={self._terms_repr()}"
+
         return f"Formula({middle})"
 
 
