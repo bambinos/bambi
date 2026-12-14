@@ -36,26 +36,34 @@ class Param:
 
 @dataclass(frozen=True, init=False)
 class Block:
-    """Group the coefficients of common terms into a vector for a joint prior.
+    """Select common and group-specific terms for a joint prior.
 
     Parameters
     ----------
     *terms : str
-        Term names or "common" for all common terms except the intercept.
+        Term names, `"common"` for all common terms except the intercept, or
+        `"group_specific"` for all group-specific terms. Both selectors expand
+        in design order at their position in the list.
     exclude : str or sequence of str, optional
         Terms to remove, including all columns of each term.
 
     Notes
     -----
-    The shape of the joint random variable determines which coefficients are shared.
+    A `Prior` on a block of common terms defines one joint random variable.
+    Its shape determines which coefficients are shared.
     With P columns and K logits, shape (P, 1) gives each column a coefficient shared
     across logits. Shape (K,) gives each logit a coefficient shared across columns.
-    Explicit names follow selection order and "common" follows design order.
 
     The joint random variable is named after the selected terms, for example `(x, z)` or
     `(sigma_x, sigma_z)`. Each term remains available as a deterministic variable.
     A matrix term defined with `Formula(..., terms=...)` contributes all its
     columns but appears only once in the name, as in `(sensors, z)`.
+
+    To share hyperparameters across common and group-specific terms, pass a
+    callable. It receives a dictionary of terms in selection order, keyed by
+    formula name. Each term's `predictor` contains its design
+    columns before expansion by group. Return a dictionary with a prior for
+    each term and any additional hyperparameters referenced through `Param`.
 
     Examples
     --------
@@ -64,6 +72,16 @@ class Block:
     >>> import bambi as bmb
     >>> shared = {bmb.Block("x", "z"): bmb.Prior("Normal", mu=0, sigma=1)}
     >>> separate = {bmb.Block("x", "z"): bmb.Prior("Normal", mu=[0, 0], sigma=1)}
+
+    Share a scale across slopes, including those that vary by group.
+
+    >>> def shared_scale(terms):
+    ...     priors = {"tau": bmb.Prior("HalfNormal", sigma=1)}
+    ...     for name in terms:
+    ...         priors[name] = bmb.Prior("Normal", mu=0, sigma=bmb.Param("tau"))
+    ...     return priors
+    >>> slopes = bmb.Block("common", "group_specific", exclude="1|g")
+    >>> priors = {slopes: shared_scale}
     """
 
     terms: tuple[str, ...]
@@ -73,18 +91,19 @@ class Block:
         if isinstance(exclude, str):
             exclude = (exclude,)
 
-        # Block is frozen so it can serve as a dictionary key.
-        # Our custom __init__ must bypass the frozen dataclass's __setattr__.
+        # Block is frozen for use as a dictionary key, so __init__ must bypass __setattr__.
         object.__setattr__(self, "terms", terms)
         object.__setattr__(self, "exclude", tuple(exclude))
 
-    def resolve(self, common_terms):
+    def resolve(self, common_terms, group_specific_terms=None):
         """Return selected term names in selection order.
 
         Parameters
         ----------
         common_terms : dict
             Common terms in design order, keyed by their formula names.
+        group_specific_terms : dict, optional
+            Group-specific terms in design order, keyed by their formula names.
 
         Returns
         -------
@@ -96,14 +115,17 @@ class Block:
         >>> Block("common", exclude="city").resolve({"city": 1, "x": 2})
         ('x',)
         """
+        group_specific_terms = group_specific_terms or {}
         names = []
         for term in self.terms:
             if term == "common":
                 names.extend(common_terms)
-            elif term in common_terms:
+            elif term == "group_specific":
+                names.extend(group_specific_terms)
+            elif term in common_terms or term in group_specific_terms:
                 names.append(term)
             else:
-                raise ValueError(f"Unknown common term '{term}' in {self}.")
+                raise ValueError(f"Unknown term '{term}' in {self}.")
 
         unknown = set(self.exclude) - set(names)
         if unknown:

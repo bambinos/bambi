@@ -269,3 +269,64 @@ def test_block_names_follow_selection_order(group_data, normal):
     assert graph.coords["(c, x)_column"] == ("c[b]", "c[c]", "x")
     assert graph["(c, x)"] in ancestors([graph["x"]])
     assert graph["(d, g)"] in ancestors([graph["d"]])
+
+
+def shared_scale(terms):
+    priors = {"tau": bmb.Prior("HalfNormal", sigma=bmb.Param("sigma"))}
+    for name in terms:
+        priors[name] = bmb.Prior("Normal", mu=0, sigma=bmb.Param("tau"))
+    return priors
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_mixed_block_shares_scale(group_data, monkeypatch, sparse):
+    """Common and varying slopes share one scale while retaining their own dimensions."""
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse)
+    block = bmb.Block("common", "group_specific", exclude="1|g")
+    model = bmb.Model("z ~ x + (1 + x | g)", group_data, priors={block: shared_scale})
+
+    model.build()
+
+    graph = model.backend.model
+    assert graph["sigma"] in ancestors([graph["tau"]])
+    assert graph["tau"] in ancestors([graph["x"]])
+    assert graph["tau"] in ancestors([graph["x|g"]])
+    assert graph["tau"] not in ancestors([graph["1|g"]])
+    assert graph["x"].ndim == 0
+    assert graph["x|g"].ndim == 1
+
+
+def test_replace_block_hierarchy(group_data, normal):
+    """Replacing a hierarchy with a joint prior removes its unused hyperparameters."""
+    block = bmb.Block("common")
+    model = bmb.Model("z ~ x + d", group_data, priors={block: normal})
+    model.set_priors({block: shared_scale})
+    model.set_priors(common=normal)
+    assert "tau" in model.parameter_graph.nodes
+
+    model.set_priors({block: normal})
+    model.build()
+
+    graph = model.backend.model
+    assert "tau" not in graph
+    assert graph["(x, d)"] in graph.free_RVs
+
+
+@pytest.mark.parametrize(
+    "prior, message",
+    [
+        (bmb.Prior("Normal"), "only supports common terms"),
+        (lambda terms: {}, "Missing priors"),
+        (shared_scale, "Conflicting block hyperparameters.*tau"),
+    ],
+)
+def test_invalid_mixed_block(group_data, prior, message):
+    """Invalid block updates leave the existing parameter graph intact."""
+    model = bmb.Model("z ~ x + (1|g)", group_data)
+    original = model.parameter_graph
+    block = bmb.Block("common", "group_specific")
+
+    with pytest.raises(ValueError, match=message):
+        model.set_priors({block: prior, "tau": bmb.Prior("HalfNormal", sigma=1)})
+
+    assert model.parameter_graph is original

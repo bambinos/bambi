@@ -37,10 +37,21 @@ def test_block_selection_preserves_order(block, expected):
         (Block("common", "x"), "Repeated terms"),
         (Block("x", exclude="x"), "Empty selection"),
         (Block("common", exclude="typo"), "Unknown exclusions.*typo"),
-        (Block("1|g"), "Unknown common term"),
+        (Block("1|g"), "Unknown term"),
     ],
 )
 def test_invalid_block_selection(block, message):
     """A block must select distinct common terms and exclude only selected terms."""
     with pytest.raises(ValueError, match=message):
         block.resolve({"x": None})
+
+
+def test_mixed_block_selection():
+    """Selectors expand in place and exclusions apply to group-specific terms too."""
+    block = Block("group_specific", "z", "x", exclude="1|g")
+    common = dict.fromkeys(["x", "z"])
+    group = dict.fromkeys(["1|g", "x|g", "z|g"])
+
+    selected = block.resolve(common, group)
+
+    assert selected == ("x|g", "z|g", "z", "x")

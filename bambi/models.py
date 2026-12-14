@@ -94,7 +94,7 @@ class Model:
         parameter (e.g. "sigma" when it is modeled with a formula) maps to a nested dictionary of
         the same form; a constant component name maps directly to a `Prior`, a number, or an
         array. If priors are unset, use automatic priors inspired by the R rstanarm library.
-        Use `Block` to specify a joint prior on the coefficients of several common terms.
+        Use `Block` to specify joint priors or share hyperparameters across terms.
         Use `Param` to reference a marginal parameter by name in a prior.
         Names that don't match any term or component are reported with a warning; set
         `bmb.config["UNUSED_PRIORS"]` to `"error"` or `"ignore"` to change that.
@@ -778,6 +778,21 @@ class Model:
         }
         reserved = term_names | {"common", "group_specific", self.response_term.name}
 
+        # Block hyperparameters share the namespace of user-specified parameters.
+        block_parameters = {}
+        reserved_names = reserved | nodes.keys() | priors.keys()
+        for node in nodes.values():
+            if not isinstance(node, Conditional):
+                continue
+
+            for block in node.blocks.values():
+                names = block.hyperparameters.keys()
+                conflicts = names & (reserved_names | block_parameters.keys())
+                if conflicts:
+                    raise ValueError(f"Conflicting block hyperparameters: {sorted(conflicts)}.")
+
+                block_parameters.update(block.hyperparameters)
+
         dependencies = {}
         pending = list(self._formula_dependencies)
         while pending:
@@ -796,7 +811,9 @@ class Model:
             for ref in sorted(references - nodes.keys()):
                 if ref in reserved:
                     raise ValueError(f"Parameter '{ref}' conflicts with a term or reserved name.")
-                if ref in quantities:
+                if ref in block_parameters:
+                    nodes[ref] = block_parameters[ref]
+                elif ref in quantities:
                     nodes[ref] = quantities[ref]
                 elif isinstance(priors.get(ref), Prior):
                     nodes[ref] = Hyperparameter(ref, priors[ref], self)
@@ -805,7 +822,7 @@ class Model:
                 pending.append(ref)
 
         order = parameter_dependency_order(dependencies, tuple(nodes))
-        self._check_prior_names(priors, nodes)
+        self._check_prior_names(priors | block_parameters, nodes)
         return ParameterDependencyGraph(nodes, dependencies, order)
 
     def _build_priors(self):
@@ -834,7 +851,7 @@ class Model:
         for name, value in priors.items():
             if isinstance(name, Block):
                 if parent_parameter.design is None:
-                    raise ValueError(f"No common terms for {name} in '{parent_parameter.name}'.")
+                    raise ValueError(f"No terms for {name} in '{parent_parameter.name}'.")
                 continue
             if name not in valid:
                 unused.append(name)
@@ -1855,7 +1872,8 @@ def prepare_data(
 def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
-    blocked = parameter.blocked_terms
+    joint_priors = parameter.named_blocks
+    blocked = {name for joint in joint_priors.values() for name in joint.names}
     priors_common = [
         term.dist_repr(width=width - 4)
         for name, term in parameter.common_terms.items()
@@ -1863,7 +1881,7 @@ def make_priors_summary(parameter: Conditional, width=96) -> str:
     ]
 
     # Show each joint prior once, under the same name used by PyMC.
-    for name, joint in parameter.named_blocks.items():
+    for name, joint in joint_priors.items():
         priors_common.append(f"{name} ~ {joint.prior.dist_repr(width=width - 4)}")
 
     if parameter.intercept_term:

@@ -119,7 +119,8 @@ def build_common_blocks(parameter, param_spec, model):
 
     for name, joint in parameter.named_blocks.items():
         # A categorical or matrix term can contribute several design columns.
-        columns = [label for group in joint.columns.values() for label in group]
+        term_columns = {key: parameter.terms[key].term.labels for key in joint.names}
+        columns = [label for group in term_columns.values() for label in group]
         shape = (len(columns), *(len(values) for values in response.values()))
 
         dist = get_distribution_from_prior(joint.prior)
@@ -160,7 +161,7 @@ def build_common_blocks(parameter, param_spec, model):
         # Split in selection order. The predictor uses the original design order.
         values = pt.broadcast_to(rv, shape)
         start = 0
-        for term_name, labels in joint.columns.items():
+        for term_name, labels in term_columns.items():
             stop = start + len(labels)
             coefficients[parameter.terms[term_name].label] = values[start:stop]
             start = stop
