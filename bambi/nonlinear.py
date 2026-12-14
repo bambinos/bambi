@@ -363,7 +363,7 @@ class ParameterDependencyGraph:
     Attributes
     ----------
     nodes : dict of str to Conditional or Marginal
-        Observational-model parameters and nonlinear coefficients, keyed by original names.
+        Likelihood parameters, nonlinear coefficients and hyperparameters, keyed by name.
     dependencies : dict of str to tuple of str
         Direct parameter dependencies for every node.
     order : tuple of str
