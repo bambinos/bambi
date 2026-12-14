@@ -4,7 +4,8 @@ import pytensor.tensor as pt
 from numpy.typing import ArrayLike
 
 from bambi.backend.pymc.coords import coords_for_coefficients
-from bambi.priors.prior import Prior
+from bambi.parameters import Marginal
+from bambi.priors import Prior
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.info import SmoothTermInfo
 from bambi.backend.pymc.types import Coords, Dims, Shape
@@ -48,10 +49,16 @@ def _build_gaussian_coefficients(
     hyperprior_shape = () if term.shared else base_shape
 
     for block_name, block_value in term.prior.items():
+        # The mean and scale can both be shared parameters.
         block_mu = block_value.args["mu"]
+        if isinstance(block_mu, Marginal):
+            block_mu = model[block_mu.label]
         block_sigma = block_value.args["sigma"]
+        if isinstance(block_sigma, Marginal):
+            block_sigma = model[block_sigma.label]
+
         if block_name == "curvature":
-            # The term validates that mu is fixed, only sigma can be random.
+            # The curvature component can have several coefficients per smooth.
             block_mu = _broadcast_curvature(block_mu, curvature_shape)
             if isinstance(block_sigma, Prior):
                 block_sigma = _build_hyperprior(
@@ -59,7 +66,7 @@ def _build_gaussian_coefficients(
                 )
             block_sigma = _broadcast_curvature(block_sigma, curvature_shape)
         else:
-            # Both mu and sigma are constants, as validated by SmoothTerm.
+            # The constant and linear components have one coefficient each.
             block_mu = pt.broadcast_to(block_mu, broadcast_shape).reshape((*base_shape, 1))
             block_sigma = pt.broadcast_to(block_sigma, broadcast_shape).reshape((*base_shape, 1))
 
@@ -92,6 +99,8 @@ def _build_component_coefficients(
         if isinstance(component, Prior):
             kwargs = {}
             for key, parameter in component.args.items():
+                if isinstance(parameter, Marginal):
+                    parameter = model[parameter.label]
                 if block == "curvature":
                     if isinstance(parameter, Prior):
                         parameter = _build_hyperprior(
@@ -99,7 +108,7 @@ def _build_component_coefficients(
                         )
                     parameter = _broadcast_curvature(parameter, curvature_shape)
                 else:
-                    # Constant and linear components cannot have hyperpriors.
+                    # Only the curvature component can have nested priors.
                     parameter = pt.broadcast_to(parameter, base_shape or (1,)).reshape(base_shape)
                 kwargs[key] = parameter
 
@@ -135,6 +144,8 @@ def _build_hyperprior(prior: Prior, label: str, model: pm.Model, shape: Shape) -
         if isinstance(parameter, Prior):
             parameter = _build_hyperprior(parameter, f"{label}_{key}", model, shape)
         else:
+            if isinstance(parameter, Marginal):
+                parameter = model[parameter.label]
             # Accept length-one arrays for scalar hyperpriors too.
             parameter = pt.broadcast_to(parameter, shape or (1,)).reshape(shape)
         kwargs[key] = parameter

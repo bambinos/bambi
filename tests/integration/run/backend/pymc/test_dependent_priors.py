@@ -1,6 +1,7 @@
 """Prior draws with shared parameters."""
 
 import numpy as np
+import pytest
 import xarray as xr
 from scipy.stats import norm
 
@@ -44,3 +45,25 @@ def test_vector_hyperparameter_coordinates(group_data):
     assert draws.c.dims == ("chain", "draw", "c_dim")
     np.testing.assert_array_equal(draws.locations_dim, [0, 1, 2])
     np.testing.assert_array_equal(draws.c_dim, ["a", "b", "c"])
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_parameter_for_new_groups(group_data, monkeypatch, sparse):
+    """Doubling the shared scale doubles the predicted effects for new groups."""
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse)
+    priors = {
+        "1|g": bmb.Prior("Normal", mu=0, sigma=bmb.Param("tau")),
+        "tau": bmb.Prior("HalfNormal", sigma=1),
+    }
+    model = bmb.Model("z ~ 0 + (1|g)", group_data, priors=priors)
+    model.set_alias({"tau": "scale"})
+    model.build()
+    draws = model.prior_predictive(draws=8, random_seed=42)["prior"].dataset
+    idata = xr.DataTree.from_dict({"posterior": draws})
+    new = group_data.iloc[:2].assign(g="new")
+
+    first = model.predict(idata, data=new, random_seed=42, inplace=False)
+    idata["posterior"]["scale"] *= 2
+    second = model.predict(idata, data=new, random_seed=42, inplace=False)
+
+    np.testing.assert_allclose(second["predictions"]["mu"], first["predictions"]["mu"] * 2)
