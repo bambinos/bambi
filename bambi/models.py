@@ -185,7 +185,6 @@ class Model:
         # Prevent modification of user-suplied priors.
         priors = {} if priors is None else deepcopy(priors)
 
-        # Obtain design matrices and related objects.
         na_action = "drop" if dropna else "error"
 
         # Handle additional namespaces
@@ -207,6 +206,12 @@ class Model:
         marginal_params = auxiliary_params - set(self.formula.additionals_lhs)
         invalid_lhs = set(self.formula.additionals_lhs) - nonlinear_params - auxiliary_params
         invalid_nlpars = nonlinear_params & (SUPPORTED_FUNCTIONS | {"nl"})
+
+        # Formulae checks for data column conflicts. Bambi also reserves parameter and prior names.
+        reserved = nonlinear_params | likelihood_params | {"common", "group_specific"}
+        conflicts = self.formula.terms.keys() & reserved
+        if conflicts:
+            raise ValueError(f"Conflicting matrix term names: {sorted(conflicts)}.")
 
         if nonlinear_params & data_names:
             raise ValueError(
@@ -320,7 +325,12 @@ class Model:
             response_formula = response_formula + " + 1"
 
         response_design = fm.design_matrices(
-            response_formula, self.data, na_action, 1, additional_namespace
+            response_formula,
+            self.data,
+            na_action,
+            1,
+            additional_namespace,
+            terms=self.formula.terms,
         )
 
         if isinstance(self.family, ORDINAL_FAMILIES):
@@ -383,7 +393,12 @@ class Model:
                 design = response_design
             else:
                 design = fm.design_matrices(
-                    linear_formula, self.data, na_action, 1, additional_namespace
+                    linear_formula,
+                    self.data,
+                    na_action,
+                    1,
+                    additional_namespace,
+                    terms=self.formula.terms,
                 )
 
             parameter_priors = {}
@@ -504,7 +519,8 @@ class Model:
                             if isinstance(kwarg_value, LazyVariable)
                         )
                     else:
-                        covariates.append(component.name)
+                        # A matrix term contributes its original column names.
+                        covariates.extend(component.var_names)
             elif hasattr(term, "factor"):
                 covariates.extend(list(term.var_names))
 
@@ -878,7 +894,7 @@ class Model:
         if not isinstance(self.family, (Multinomial, DirichletMultinomial)):
             return
 
-        response = fm.model_description(self.formula.main).response
+        response = fm.model_description(self.formula.main, terms=self.formula.terms).response
         if response is None or len(response.term.components) != 1:
             return
 
@@ -890,7 +906,10 @@ class Model:
         lhs, separator, rhs = self.formula.main.partition("~")
         lhs = lhs.replace("c", "counts", 1)
         self.formula = Formula(
-            lhs + separator + rhs, *self.formula.additionals, nlpars=self.formula.nlpars
+            lhs + separator + rhs,
+            *self.formula.additionals,
+            nlpars=self.formula.nlpars,
+            terms=self.formula.terms,
         )
         warnings.warn(
             f"Using 'c(...)' as the response for the '{self.family.name}' family is deprecated. "
@@ -1794,11 +1813,13 @@ def prepare_data(
 
         linear_formula = parameter["linear"]["formula"]
         if linear_formula is not None:
-            data_vars.update(fm.model_description(linear_formula).var_names)
+            # Include the source columns of matrix terms when aligning complete rows.
+            description = fm.model_description(linear_formula, terms=formula.terms)
+            data_vars.update(description.var_names)
 
     lhs, separator, _ = formula.main.partition("~")
     response_formula = f"{lhs} ~ 1" if separator else formula.main
-    response = fm.model_description(response_formula).response
+    response = fm.model_description(response_formula, terms=formula.terms).response
     if response is None:
         raise ValueError(
             "No outcome variable is set! "
