@@ -172,6 +172,15 @@ def coords_for_cutpoints(parameter_label, response_levels):
     return {f"{parameter_label}_dim": cutpoint_levels}
 
 
+def coords_for_hyperparameter(parameter_label, shape):
+    """Return positional coordinates for the axes of a hyperparameter."""
+    coords = {}
+    for axis, size in enumerate(shape):
+        name = f"{parameter_label}_dim" if axis == 0 else f"{parameter_label}_dim_{axis}"
+        coords[name] = range(size) if size is not None else None
+    return coords
+
+
 def coords_for_coefficients(param_spec, model):
     """Return response coordinates shared by a parameter's coefficient terms."""
     if param_spec.coefs_dim == "response":

@@ -5,6 +5,7 @@ import pytensor.tensor as pt
 from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.families.types import ParamSpec
+from bambi.parameters import Marginal
 
 
 def build_intercept_term(
@@ -14,15 +15,18 @@ def build_intercept_term(
     param_spec: ParamSpec,
     model: pm.Model,
 ) -> pt.Variable:
-    # NOTE (idea): Transform the intercept prior such that users can pass it cleanly.
     coords = coords_for_coefficients(param_spec, model)
 
     dims = tuple(coords)
     param_shape = tuple(len(coord) for coord in coords.values())
-    kwargs = {
-        name: np.broadcast_to(np.squeeze(value), param_shape)
-        for name, value in term.prior.args.items()
-    }
+    kwargs = {}
+    for name, value in term.prior.args.items():
+        if isinstance(value, np.ndarray):
+            kwargs[name] = np.broadcast_to(value.squeeze(), param_shape)
+        elif isinstance(value, Marginal):
+            kwargs[name] = model[value.label]
+        else:
+            kwargs[name] = value
     dist = get_distribution_from_prior(term.prior)
 
     with model:

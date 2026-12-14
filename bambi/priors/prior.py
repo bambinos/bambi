@@ -3,6 +3,8 @@ import textwrap
 import pytensor
 import numpy as np
 
+from bambi.priors.selection import Param
+
 
 class Prior:
     """Abstract specification of a term prior
@@ -162,6 +164,9 @@ def _args_equal(value, other):
 
 
 def format_prior_arg(value, width=96, truncate=False):
+    if isinstance(value, Param):
+        return f"Param({value.name!r})"
+
     if isinstance(value, (np.ndarray, list, tuple)):
         array = np.asarray(value)
 
