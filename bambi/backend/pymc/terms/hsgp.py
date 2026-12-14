@@ -6,6 +6,7 @@ from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.terms.info import HSGPTermInfo
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.families.types import ParamSpec
+from bambi.parameters import Marginal
 from bambi.priors import Prior
 
 
@@ -144,7 +145,7 @@ def build_covariance_function(term, model):
     param_names = cov_dict["params"]
     params = {}
 
-    # Set dimensions and behavior for priors that are actually fixed (floats or ints)
+    # Separate covariance functions need one entry per group.
     if term.by_levels is not None and not term.share_cov:
         dims = (f"{term.label}_by",)
         recycle = True
@@ -161,15 +162,26 @@ def build_covariance_function(term, model):
             # varying lengthscale parameter
             if param_name == "ell" and not term.iso and term.shape[1] > 1:
                 param_dims = (f"{term.label}_var",) + param_dims
-            kwargs = {
-                key: value.squeeze() if isinstance(value, np.ndarray) else value
-                for key, value in prior.args.items()
-            }
+
+            # A shared parameter can appear inside the prior, e.g. ell ~ Exponential(tau).
+            kwargs = {}
+            for key, value in prior.args.items():
+                if isinstance(value, np.ndarray):
+                    value = value.squeeze()
+                elif isinstance(value, Marginal):
+                    value = model[value.label]
+                kwargs[key] = value
             with model:
                 value = dist(f"{term.label}_{param_name}", **kwargs, dims=param_dims)
         else:
-            # The value is constant
-            if recycle:
+            # It can also be the covariance parameter itself, e.g. sigma = tau.
+            if isinstance(prior, Marginal):
+                prior = model[prior.label]
+
+            # Repeat the same draw across groups when the parameter is scalar.
+            if recycle and isinstance(prior, pt.Variable):
+                value = pt.broadcast_to(prior, (term.groups_n,))
+            elif recycle:
                 value = np.full(term.groups_n, prior)
             else:
                 value = prior

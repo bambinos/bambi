@@ -8,7 +8,8 @@ from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
 from bambi.backend.pymc.utils import get_distribution_from_prior, loc_scale_transform
-from bambi.priors.prior import Prior
+from bambi.parameters import Marginal
+from bambi.priors import Prior
 from bambi.families.types import ParamSpec
 
 
@@ -142,6 +143,7 @@ def build_distribution(
 
     for name, value in prior.args.items():
         if isinstance(value, Prior):
+            # A term's own hyperprior has a name like 1|g_sigma.
             hyperparam_label = f"{label}_{hyperprior_aliases.get(name, name)}"
             kwargs[name] = build_distribution(
                 prior=value,
@@ -149,10 +151,14 @@ def build_distribution(
                 dims_factor=tuple(),
                 dims_expr=dims_expr,
                 dims_output=dims_output,
-                noncentered=noncentered,
+                # Hyperpriors don't inherit the group-specific term's noncentered setting.
+                noncentered=False,
                 hyperprior_aliases=None,
                 model=model,
             )
+        elif isinstance(value, Marginal):
+            # A shared parameter already exists under its own name or alias.
+            kwargs[name] = model[value.label]
         else:
             kwargs[name] = shape_prior_arg(value, shape)
 

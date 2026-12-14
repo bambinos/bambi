@@ -4,7 +4,7 @@ import textwrap
 import formulae
 import numpy as np
 
-from bambi.priors import Prior
+from bambi.priors import Param, Prior
 from bambi.terms.base import BaseTerm
 
 
@@ -184,10 +184,15 @@ class SmoothTerm(BaseTerm):
                 stacklevel=2,
             )
         elif curvature_prior.name == "Normal":
-            if not np.asarray(curvature_prior.args["mu"]).dtype.kind in "biuf":
-                raise ValueError("The mean of the curvature prior must be a numeric constant.")
+            if (
+                not isinstance(curvature_prior.args["mu"], Param)
+                and not np.asarray(curvature_prior.args["mu"]).dtype.kind in "biuf"
+            ):
+                raise ValueError(
+                    "The mean of the curvature prior must be a numeric constant or a Param."
+                )
 
-            if not isinstance(curvature_prior.args["sigma"], Prior):
+            if not isinstance(curvature_prior.args["sigma"], (Param, Prior)):
                 warnings.warn(
                     "The scale of the curvature prior is usually modeled as a random variable.",
                     UserWarning,

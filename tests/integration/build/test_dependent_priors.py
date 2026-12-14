@@ -130,3 +130,38 @@ def test_updating_prior_removes_unused_hyperparameter(group_data, normal):
     assert "tau" in original_graph.nodes
     assert "tau" not in model.parameter_graph.nodes
     assert not model.parameter_graph.dependencies["mu"]
+
+
+def test_smooth_and_hsgp_parameters(group_data):
+    """A smooth and an HSGP can share a scale through direct and nested references."""
+    gp = "hsgp(x, m=4, c=1.5)"
+    smooth = "cr(z, df=4)"
+    scale = bmb.Param("tau")
+    priors = {
+        "tau": bmb.Prior("HalfNormal", sigma=1),
+        gp: {"sigma": scale, "ell": bmb.Prior("Exponential", lam=scale)},
+        smooth: {
+            "linear": bmb.Prior("Normal", mu=0, sigma=1),
+            "curvature": bmb.Prior("Normal", mu=0, sigma=scale),
+        },
+    }
+    data = group_data.assign(x2=group_data.x**2)
+    model = bmb.Model(f"x2 ~ {gp} + {smooth}", data, priors=priors)
+
+    model.build()
+
+    graph = model.backend.model
+    for name in (smooth, f"{gp}_ell"):
+        assert graph["tau"] in ancestors([graph[name]])
+
+
+def test_nested_group_scale_depends_on_residual_scale(group_data):
+    """The residual scale can parameterize the hyperprior of a group intercept."""
+    scale = bmb.Prior("HalfNormal", sigma=bmb.Param("sigma"))
+    priors = {"1|g": bmb.Prior("Normal", mu=0, sigma=scale)}
+    model = bmb.Model("z ~ x + (1|g)", group_data, priors=priors)
+
+    model.build()
+
+    graph = model.backend.model
+    assert graph["sigma"] in ancestors([graph["1|g_sigma"]])

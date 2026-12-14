@@ -13,7 +13,8 @@ from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.utils import get_distribution_from_prior
-from bambi.priors.prior import Prior
+from bambi.parameters import Marginal
+from bambi.priors import Prior
 
 from .state import (
     ConditionalInfo,
@@ -438,7 +439,9 @@ def _create_new_group_coefficients(
             hyperprior_name = term.hyperprior_alias.get(name, name)
             kwargs[name] = model[f"{term.label}_{hyperprior_name}"]
         else:
-            # Match fixed prior arguments to the retained axes.
+            if isinstance(value, Marginal):
+                # Use the shared parameter from the cloned model for each posterior draw.
+                value = model[value.label]
             kwargs[name] = shape_prior_arg(value, tail_shape)
 
     # Create unregistered draws, one per new group.
