@@ -48,7 +48,7 @@ from bambi.nonlinear import (
     parameter_dependency_order,
     split_predictor,
 )
-from bambi.priors import Prior
+from bambi.priors import Block, Prior
 from bambi.scaling import scale_priors
 from bambi.terms import ResponseTerm
 from bambi.transformations import transformations_namespace
@@ -94,6 +94,7 @@ class Model:
         parameter (e.g. "sigma" when it is modeled with a formula) maps to a nested dictionary of
         the same form; a constant component name maps directly to a `Prior`, a number, or an
         array. If priors are unset, use automatic priors inspired by the R rstanarm library.
+        Use `Block` to specify a joint prior on the coefficients of several common terms.
         Use `Param` to reference a marginal parameter by name in a prior.
         Names that don't match any term or component are reported with a warning; set
         `bmb.config["UNUSED_PRIORS"]` to `"error"` or `"ignore"` to change that.
@@ -754,6 +755,7 @@ class Model:
             current = self._quantities[name]
             updated = graph.nodes[name]
             if isinstance(current, Conditional):
+                current.blocks = updated.blocks
                 current.terms = updated.terms
             else:
                 current.prior = updated.prior
@@ -830,6 +832,10 @@ class Model:
 
         unused = []
         for name, value in priors.items():
+            if isinstance(name, Block):
+                if parent_parameter.design is None:
+                    raise ValueError(f"No common terms for {name} in '{parent_parameter.name}'.")
+                continue
             if name not in valid:
                 unused.append(name)
                 continue
@@ -837,7 +843,9 @@ class Model:
             if isinstance(node, Conditional) and node.design is not None:
                 nested_valid = set(node.terms) | {"common", "group_specific"}
                 for nested_name in set(value) - nested_valid:
-                    unused.append(f"{name}.{nested_name}")
+                    # Block.resolve() validates the selected term names separately.
+                    if not isinstance(nested_name, Block):
+                        unused.append(f"{name}.{nested_name}")
 
         if not unused:
             return
@@ -1847,7 +1855,17 @@ def prepare_data(
 def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
-    priors_common = [term.dist_repr(width=width - 4) for term in parameter.common_terms.values()]
+    blocked = parameter.blocked_terms
+    priors_common = [
+        term.dist_repr(width=width - 4)
+        for name, term in parameter.common_terms.items()
+        if name not in blocked
+    ]
+
+    # Show each joint prior once, under the same name used by PyMC.
+    for name, joint in parameter.named_blocks.items():
+        priors_common.append(f"{name} ~ {joint.prior.dist_repr(width=width - 4)}")
+
     if parameter.intercept_term:
         priors_common.insert(0, parameter.intercept_term.dist_repr(width=width - 4))
 

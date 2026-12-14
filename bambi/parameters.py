@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 import textwrap
 
 from bambi.defaults import get_default_prior
-from bambi.priors import Param, Prior
+from bambi.priors import Block, Param, Prior
 from bambi.terms import (
     CommonTerm,
     GroupSpecificTerm,
@@ -104,6 +105,14 @@ class MarginalCoefficient(Marginal):
         return get_default_prior(kind)
 
 
+@dataclass(frozen=True)
+class JointPrior:
+    """One prior and its design columns, grouped by term in selection order."""
+
+    prior: Prior
+    columns: dict[str, tuple[str, ...]]
+
+
 class Conditional(ABC):
     """A quantity defined by additive terms, a nonlinear expression, or both.
 
@@ -144,6 +153,7 @@ class Conditional(ABC):
         nonlinear_coefficients=None,
     ):
         self.terms = {}
+        self.blocks = {}
         self.alias = None
         self.name = name
         self.design = design
@@ -165,6 +175,8 @@ class Conditional(ABC):
 
         if self.design is not None and self.design.group:
             self.add_group_specific_terms(priors)
+
+        self._update_blocks(priors)
 
     @property
     def is_nonlinear(self):
@@ -237,16 +249,75 @@ class Conditional(ABC):
                     raise ValueError("Use center=True for a smooth in a model with an intercept.")
                 self.terms[name] = term
 
+    def _update_blocks(self, priors):
+        # Validate the full selection before changing any term priors.
+        blocks = self.blocks.copy()
+
+        for block, prior in priors.items():
+            if not isinstance(block, Block):
+                continue
+
+            if not isinstance(prior, Prior):
+                raise ValueError(f"Expected a Prior for {block}.")
+
+            names = block.resolve(self.common_terms)
+            columns = {name: tuple(self.terms[name].term.labels) for name in names}
+
+            # Reordering the same terms replaces the old block in place.
+            for other, joint in self.blocks.items():
+                if other not in priors and joint.columns.keys() == columns.keys():
+                    blocks = {
+                        block if key == other else key: value for key, value in blocks.items()
+                    }
+                    break
+
+            blocks[block] = JointPrior(prior, columns)
+
+        # A term can have an individual prior or belong to a single block.
+        owners = {}
+        for block, joint in blocks.items():
+            for name in joint.columns:
+                if name in owners or name in priors:
+                    other = owners.get(name, name)
+                    raise ValueError(f"Overlapping priors for '{name}': {other} and {block}.")
+                owners[name] = block
+
+        self.blocks = blocks
+
+        # The joint prior takes precedence over the common default.
+        for name in owners:
+            self.terms[name].prior = None
+
+    @property
+    def named_blocks(self):
+        """Joint priors in declaration order, keyed by their sampling names."""
+        blocks = {}
+        # Use the current aliases when building the model or its summary.
+        for joint in self.blocks.values():
+            labels = ", ".join(self.terms[key].label for key in joint.columns)
+            blocks[f"({labels})"] = joint
+
+        return blocks
+
+    @property
+    def blocked_terms(self):
+        return {name for joint in self.blocks.values() for name in joint.columns}
+
     @property
     def prior_references(self):
         references = []
         for term in self.terms.values():
             references.extend(parameter_references(term.prior))
+
+        for joint in self.blocks.values():
+            references.extend(parameter_references(joint.prior))
+
         return references
 
     def build_priors(self):
-        for term in self.terms.values():
-            if isinstance(term, OffsetTerm):
+        blocked = self.blocked_terms
+        for name, term in self.terms.items():
+            if name in blocked or isinstance(term, OffsetTerm):
                 continue
 
             if isinstance(term, SmoothTerm):
@@ -275,6 +346,8 @@ class Conditional(ABC):
                 raise ValueError("'prior' must be instance of Prior or `None`.")
 
     def update_priors(self, priors):
+        self._update_blocks(priors)
+        blocked = self.blocked_terms
         common_terms = self.common_terms
         common = priors.get("common")
         group_specific = priors.get("group_specific")
@@ -285,7 +358,7 @@ class Conditional(ABC):
             elif isinstance(term, GroupSpecificTerm):
                 if group_specific is not None:
                     term.prior = group_specific
-            elif name in common_terms:
+            elif name not in blocked and name in common_terms:
                 if common is not None:
                     term.prior = common
 
