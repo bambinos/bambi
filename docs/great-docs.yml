@@ -87,6 +87,7 @@ reference:
     - title: Setting up priors
       contents:
         - Prior
+        - Block
         - Param
     - title: Custom families
       contents:

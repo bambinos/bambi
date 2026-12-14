@@ -16,6 +16,7 @@ from bambi.backend.pymc.terms import (
     build_smooth_term,
 )
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
+from bambi.backend.pymc.terms.common import build_common_blocks
 from bambi.backend.pymc.terms.info import CommonTermInfo, GroupSpecificTermInfo
 from bambi.backend.pymc.transform import transforms_registry
 from bambi.backend.pymc.utils import INVERSE_LINKS
@@ -23,7 +24,6 @@ from bambi.config import config as bmb_config
 from bambi.families import Family
 from bambi.families.types import ParamSpec
 from bambi.parameters import ConditionalParameter
-from bambi.terms import InterceptTerm
 
 from .state import (
     ConditionalInfo,
@@ -117,8 +117,7 @@ def build_additive_predictor(
 
     if parameter_info.common_terms or parameter.intercept_term:
         value += _build_common_and_intercept(
-            common_terms=parameter_info.common_terms,
-            intercept_term=parameter.intercept_term,
+            parameter_info=parameter_info,
             center=center_predictors,
             param_spec=param_spec,
             model=model,
@@ -177,13 +176,13 @@ def _build_offset_terms(offset_terms: tuple[CommonTermInfo, ...], model: pm.Mode
 
 
 def _build_common_and_intercept(
-    common_terms: tuple[CommonTermInfo, ...],
-    intercept_term: InterceptTerm | None,
+    parameter_info: ConditionalInfo,
     center: bool,
     param_spec: ParamSpec,
     model: pm.Model,
 ) -> pt.Variable:
-    # Build common terms, then build intercept
+    common_terms = parameter_info.common_terms
+    intercept_term = parameter_info.parameter.intercept_term
     ndim = 0 if param_spec.coefs_dim is None else 1
     ensure_ndim = _ENSURE_NDIM_MAPPING[ndim]
     data_mean = None
@@ -198,8 +197,13 @@ def _build_common_and_intercept(
         # To center data without `.eval` on pytensor data.
         data_np_list = []
 
+        # Build the joint random variables before adding the individual terms to the predictor.
+        coefficients = build_common_blocks(parameter_info.parameter, param_spec, model)
+
         for term_info in common_terms:
-            data, param = build_common_term(term_info, param_spec, model)
+            data, param = build_common_term(
+                term_info, param_spec, model, coefficients.get(term_info.term.label)
+            )
             data_list.append(_ensure_2d(data))
             data_np = np.asarray(term_info.term.data, dtype=pytensor.config.floatX)
             data_np_list.append(data_np.reshape((len(data_np), -1)))

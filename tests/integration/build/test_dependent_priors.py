@@ -1,5 +1,6 @@
-"""Construction of shared prior parameters."""
+"""Construction of joint priors and shared parameters."""
 
+import numpy as np
 import pytest
 from pytensor.graph import ancestors
 
@@ -165,3 +166,106 @@ def test_nested_group_scale_depends_on_residual_scale(group_data):
 
     graph = model.backend.model
     assert graph["sigma"] in ancestors([graph["1|g_sigma"]])
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_block_in_auxiliary_parameter(group_data, normal, update):
+    """A block on sigma leaves the corresponding terms in mu independent."""
+    formula = bmb.Formula("z ~ x", "sigma ~ x + c")
+    priors = {"sigma": {bmb.Block("common"): normal}}
+
+    model = bmb.Model(formula, group_data, priors=None if update else priors)
+    if update:
+        model.set_priors(priors)
+    model.build()
+
+    graph = model.backend.model
+    assert graph["(sigma_x, sigma_c)"] in ancestors([graph["sigma_x"]])
+    assert graph["x"] in graph.free_RVs
+
+
+def test_block_replacement_and_fallback(group_data, normal):
+    """Replacing a block applies the common prior only to the remaining terms."""
+    block = bmb.Block("common", exclude="c")
+    model = bmb.Model("z ~ 0 + c + x + d", group_data, priors={block: normal})
+
+    model.set_priors({"common": normal, bmb.Block("d", "x"): bmb.Prior("Normal", sigma=2)})
+    model.build()
+
+    graph = model.backend.model
+    assert model.parameters["mu"].terms["c"].prior == normal
+    assert graph["c"] in graph.free_RVs
+    assert graph["(d, x)"] in ancestors([graph["d"]])
+
+
+@pytest.mark.parametrize("keys", [("x",), (bmb.Block("common"), bmb.Block("c", "x"))])
+def test_overlapping_update_preserves_block(group_data, normal, keys):
+    """Conflicting prior updates leave the original block intact."""
+    model = bmb.Model("z ~ x + c", group_data, priors={bmb.Block("common"): normal})
+    model.build()
+
+    with pytest.raises(ValueError, match="Overlapping.*x"):
+        model.set_priors(dict.fromkeys(keys, normal))
+
+    assert model.built
+    assert model.parameters["mu"].blocked_terms == {"x", "c"}
+
+
+@pytest.mark.parametrize("other", [bmb.Block("x"), "x"])
+def test_overlapping_priors(group_data, normal, other):
+    """A term cannot receive both a block prior and another prior."""
+    priors = {bmb.Block("common"): normal, other: normal}
+
+    with pytest.raises(ValueError, match="Overlapping.*x"):
+        bmb.Model("z ~ x + c", group_data, priors=priors)
+
+
+def test_invalid_block_shape(group_data):
+    """The joint random variable must broadcast to all selected columns after categorical coding."""
+    priors = {bmb.Block("common"): bmb.Prior("Normal", mu=np.zeros(2), sigma=1)}
+    model = bmb.Model("z ~ x + c", group_data, priors=priors)
+
+    with pytest.raises(ValueError, match=r"broadcastable to \(3,\)"):
+        model.build()
+
+
+def test_vector_hyperparameter_preserves_shape(group_data):
+    """A vector hyperparameter supplies a separate prior mean for each block column."""
+    priors = {
+        bmb.Block("x", "c"): bmb.Prior("MvNormal", mu=bmb.Param("locations"), cov=np.eye(3)),
+        "locations": bmb.Prior("Normal", mu=np.zeros(3), sigma=1),
+    }
+    model = bmb.Model("z ~ x + c", group_data, priors=priors)
+
+    model.build()
+
+    graph = model.backend.model
+    assert graph["locations"].type.shape == (3,)
+    assert graph["locations"] in ancestors([graph["(x, c)"]])
+
+
+def test_block_name_includes_all_terms(group_data, normal):
+    """The model summary and the joint variable use the same term labels."""
+    block = bmb.Block("x", "c", "d", "g")
+    model = bmb.Model("z ~ x + c + d + g", group_data, priors={block: normal})
+
+    model.set_alias({"x": "age"})
+    model.build()
+
+    graph = model.backend.model
+    assert graph["(age, c, d, g)"] in graph.free_RVs
+    assert "(age, c, d, g) ~ Normal" in str(model)
+
+
+def test_block_names_follow_selection_order(group_data, normal):
+    """Reordering one block changes its name and column order without affecting others."""
+    priors = {bmb.Block("x", "c"): normal, bmb.Block("d", "g"): normal}
+    model = bmb.Model("z ~ x + c + d + g", group_data, priors=priors)
+
+    model.set_priors({bmb.Block("c", "x"): bmb.Prior("Normal", mu=np.zeros(3), sigma=1)})
+    model.build()
+
+    graph = model.backend.model
+    assert graph.coords["(c, x)_column"] == ("c[b]", "c[c]", "x")
+    assert graph["(c, x)"] in ancestors([graph["x"]])
+    assert graph["(d, g)"] in ancestors([graph["d"]])
