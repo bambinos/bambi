@@ -30,6 +30,11 @@ class CommonTerm(BaseTerm):
         self._term = value
 
     @property
+    def predictor(self):
+        # Unlike group-specific terms, common terms have no group expansion.
+        return self.data
+
+    @property
     def name(self):
         if self.prefix:
             return f"{self.prefix}_{self.term.name}"

@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
 import textwrap
 
 from bambi.defaults import get_default_prior
@@ -105,12 +106,13 @@ class MarginalCoefficient(Marginal):
         return get_default_prior(kind)
 
 
-@dataclass(frozen=True)
-class JointPrior:
-    """One prior and its design columns, grouped by term in selection order."""
+@dataclass
+class ResolvedBlock:
+    """A selection with either a joint coefficient prior or shared hyperparameters."""
 
-    prior: Prior
-    columns: dict[str, tuple[str, ...]]
+    names: tuple[str, ...]
+    prior: Prior | None = None
+    hyperparameters: dict[str, Hyperparameter] = field(default_factory=dict)
 
 
 class Conditional(ABC):
@@ -250,58 +252,92 @@ class Conditional(ABC):
                 self.terms[name] = term
 
     def _update_blocks(self, priors):
-        # Validate the full selection before changing any term priors.
         blocks = self.blocks.copy()
 
-        for block, prior in priors.items():
+        for block in priors:
             if not isinstance(block, Block):
                 continue
 
-            if not isinstance(prior, Prior):
-                raise ValueError(f"Expected a Prior for {block}.")
+            names = block.resolve(self.common_terms, self.group_specific_terms)
 
-            names = block.resolve(self.common_terms)
-            columns = {name: tuple(self.terms[name].term.labels) for name in names}
+            # Keep the block's position when only the order of its terms changes.
+            for other, previous in self.blocks.items():
+                if other in priors or set(previous.names) != set(names):
+                    continue
+                blocks = {block if key == other else key: value for key, value in blocks.items()}
+                break
 
-            # Reordering the same terms replaces the old block in place.
-            for other, joint in self.blocks.items():
-                if other not in priors and joint.columns.keys() == columns.keys():
-                    blocks = {
-                        block if key == other else key: value for key, value in blocks.items()
-                    }
-                    break
+            blocks[block] = ResolvedBlock(names)
 
-            blocks[block] = JointPrior(prior, columns)
-
-        # A term can have an individual prior or belong to a single block.
+        # Validate the full selection before assigning any priors.
         owners = {}
-        for block, joint in blocks.items():
-            for name in joint.columns:
+        for block, selection in blocks.items():
+            for name in selection.names:
                 if name in owners or name in priors:
                     other = owners.get(name, name)
                     raise ValueError(f"Overlapping priors for '{name}': {other} and {block}.")
                 owners[name] = block
 
-        self.blocks = blocks
+        for block, selection in blocks.items():
+            if block not in priors:
+                continue
 
-        # The joint prior takes precedence over the common default.
-        for name in owners:
-            self.terms[name].prior = None
+            names = selection.names
+            terms = {name: self.terms[name] for name in names}
+            prior = priors[block]
+
+            if isinstance(prior, Prior):
+                if any(isinstance(term, GroupSpecificTerm) for term in terms.values()):
+                    raise ValueError("A joint coefficient prior only supports common terms.")
+
+                # PyMC derives each coefficient from the joint variable.
+                for term in terms.values():
+                    term.prior = None
+                selection.prior = prior
+                continue
+
+            if not callable(prior):
+                raise ValueError(f"Expected a Prior or callable for {block}.")
+
+            # Resolving Param references modifies the priors returned by the callable.
+            expanded = deepcopy(prior(terms))
+            if not isinstance(expanded, dict) or not all(
+                isinstance(key, str) and isinstance(value, Prior) for key, value in expanded.items()
+            ):
+                raise ValueError(f"Expected a dictionary of priors for {block}.")
+
+            missing = set(names) - expanded.keys()
+            if missing:
+                raise ValueError(f"Missing priors for {sorted(missing)} in {block}.")
+
+            # Once each term has its prior, the remaining entries define hyperparameters.
+            for name in names:
+                self.terms[name].prior = expanded.pop(name)
+
+            selection.hyperparameters = {
+                name: Hyperparameter(name, value, self.spec) for name, value in expanded.items()
+            }
+
+        self.blocks = blocks
 
     @property
     def named_blocks(self):
-        """Joint priors in declaration order, keyed by their sampling names."""
+        """Joint coefficient priors keyed by their sampling names."""
         blocks = {}
+
         # Use the current aliases when building the model or its summary.
         for joint in self.blocks.values():
-            labels = ", ".join(self.terms[key].label for key in joint.columns)
+            if joint.prior is None:
+                continue
+
+            labels = ", ".join(self.terms[key].label for key in joint.names)
             blocks[f"({labels})"] = joint
 
         return blocks
 
     @property
     def blocked_terms(self):
-        return {name for joint in self.blocks.values() for name in joint.columns}
+        return {name for block in self.blocks.values() for name in block.names}
 
     @property
     def prior_references(self):
@@ -353,12 +389,14 @@ class Conditional(ABC):
         group_specific = priors.get("group_specific")
 
         for name, term in self.terms.items():
+            if name in blocked:
+                continue
             if name in priors:
                 term.prior = priors[name]
             elif isinstance(term, GroupSpecificTerm):
                 if group_specific is not None:
                     term.prior = group_specific
-            elif name not in blocked and name in common_terms:
+            elif name in common_terms:
                 if common is not None:
                     term.prior = common
 

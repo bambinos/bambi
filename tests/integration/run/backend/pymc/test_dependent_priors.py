@@ -1,6 +1,7 @@
 """Joint priors and prediction with shared parameters."""
 
 import numpy as np
+import pymc as pm
 import pytest
 import xarray as xr
 from scipy.stats import multivariate_normal, norm
@@ -164,3 +165,40 @@ def test_matrix_term_block_predictions(group_data):
     np.testing.assert_array_equal(draws["(sensors, g)"].values[..., :2], draws.sensors)
     expected = draws.sensors.values @ new[["z", "x"]].to_numpy().T + draws.g.values[..., [1, 0, 0]]
     np.testing.assert_allclose(idata.predictions["mu"], expected)
+
+
+def test_block_allocates_variance_by_predictor(group_data):
+    """Each varying slope has one variance component shared by all groups."""
+
+    def scale(name, weights, start, stop, dims):
+        return pm.Deterministic(name, pm.math.sqrt(weights[int(start) : int(stop)]), dims=dims)
+
+    def hierarchy(terms):
+        priors = {}
+        start = 0
+
+        # Allocate one weight per predictor column, regardless of the number of groups.
+        for name, term in terms.items():
+            stop = start + term.predictor.shape[1]
+            scale_name = f"{name}_scale"
+            priors[scale_name] = bmb.Prior(
+                "Scale", dist=scale, weights=bmb.Param("phi"), start=start, stop=stop
+            )
+            priors[name] = bmb.Prior("Normal", mu=0, sigma=bmb.Param(scale_name))
+            start = stop
+
+        priors["phi"] = bmb.Prior("Dirichlet", a=np.ones(start))
+        return priors
+
+    formula = bmb.Formula("y ~ sensors + (0 + sensors | c)", terms={"sensors": ["x", "z"]})
+    data = group_data.assign(y=group_data.x**2)
+    priors = {bmb.Block("common", "group_specific"): hierarchy}
+    model = bmb.Model(formula, data, priors=priors)
+    model.build()
+
+    samples = model.prior_predictive(draws=5, random_seed=42)["prior"].dataset
+
+    assert samples.phi.shape[-1] == 4
+    assert samples["sensors|c"].shape[-2:] == (3, 2)
+    np.testing.assert_allclose(samples.sensors_scale**2, samples.phi.values[..., :2])
+    np.testing.assert_allclose(samples["sensors|c_scale"] ** 2, samples.phi.values[..., 2:])
