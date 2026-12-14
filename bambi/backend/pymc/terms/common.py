@@ -1,6 +1,7 @@
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
+from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.utils import get_distribution_from_prior
@@ -80,13 +81,22 @@ def build_common_term(
 
     with model:
         if coefficient is None:
+            dist = get_distribution_from_prior(term.prior)
+            op = getattr(dist, "rv_op", None)
+
+            # Only apply shape_prior_arg when all distribution parameters are inherently scalar.
+            # ndims_params gives the number of dimensions each parameter requires before
+            # broadcasting. Normal has [0, 0] (scalar mu and sigma), MvNormal has [1, 2]
+            # (vector mu and matrix cov).
+            scalar_params = isinstance(op, RandomVariable) and not any(op.ndims_params)
             kwargs = {}
             for name, value in term.prior.args.items():
                 if isinstance(value, Marginal):
                     value = model[value.label]
-                kwargs[name] = shape_prior_arg(value, param_shape)
+                if scalar_params:
+                    value = shape_prior_arg(value, param_shape)
+                kwargs[name] = value
 
-            dist = get_distribution_from_prior(term.prior)
             coefficient = dist(param_name, **kwargs, dims=param_dims)
         else:
             # Restore the term's own axes after slicing the block coefficients.

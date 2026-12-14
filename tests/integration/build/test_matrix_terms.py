@@ -89,3 +89,29 @@ def test_reserved_matrix_term_names(group_data, name):
 
     with pytest.raises(ValueError, match=f"Conflicting matrix term names.*{name}"):
         bmb.Model(formula, group_data)
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [
+        bmb.Prior("MvNormal", mu=np.zeros(3), cov=np.eye(3)),
+        bmb.Prior(
+            "NormalMixture", w=np.array([0.8, 0.2]), mu=np.zeros(2), sigma=np.array([0.05, 1])
+        ),
+    ],
+)
+def test_matrix_prior_parameter_dimensions(group_data, prior):
+    """Covariances and mixture weights retain their own dimensions."""
+    data = group_data.assign(y=group_data.x**2, z2=group_data.z**2)
+    formula = bmb.Formula("y ~ sensors", terms={"sensors": ["x", "z", "z2"]})
+    model = bmb.Model(formula, data, priors={"sensors": prior})
+
+    model.build()
+
+    graph = model.backend.model
+    assert graph.initial_point()["sensors"].shape == (3,)
+    inputs = graph["sensors"].owner.inputs
+    if prior.name == "MvNormal":
+        np.testing.assert_array_equal(inputs[-1].eval(), prior.args["cov"])
+    else:
+        np.testing.assert_array_equal(inputs[1].eval(), prior.args["w"])
