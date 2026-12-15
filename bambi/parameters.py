@@ -191,7 +191,11 @@ class Conditional(ABC):
 
     @property
     def center_predictors(self):
-        return self.spec.center_predictors
+        return (
+            self.spec.center_predictors
+            and self.intercept_term is not None
+            and bool(self.common_terms)
+        )
 
     def add_intercept(self, priors):
         term = self.design.common.terms.get("Intercept")

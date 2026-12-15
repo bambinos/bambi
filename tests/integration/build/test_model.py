@@ -658,12 +658,12 @@ class TestRepresentations:
         Parameters:
             mu (link: identity)
                 Common-level effects
-                    Intercept ~ Normal(mu: 0, sigma: 5)
+                    Intercept ~ Normal(mu: 0, sigma: 5) (with centered predictors)
                     x ~ Normal(mu: 0, sigma: 1)
 
             sigma (link: log)
                 Common-level effects
-                    sigma_Intercept ~ Normal(mu: 0, sigma: 1)
+                    sigma_Intercept ~ Normal(mu: 0, sigma: 1) (with centered predictors)
                     sigma_z ~ Normal(mu: 0, sigma: 1)
 
             nu ~ Gamma(alpha: 2, beta: 0.1)
@@ -677,6 +677,7 @@ class TestRepresentations:
         model = bmb.Model(
             bmb.Formula("y ~ a + b * x", "a ~ 1 + z", nlpars=("a", "b")),
             data,
+            center_predictors=False,
             priors={
                 "sigma": bmb.Prior("HalfNormal", sigma=1),
                 "b": bmb.Prior("Normal", mu=1, sigma=2),
@@ -756,7 +757,7 @@ class TestRepresentations:
         Parameters:
             location (link: identity)
                 Common-level effects
-                    Intercept ~ Normal(mu: 0, sigma: 2)
+                    Intercept ~ Normal(mu: 0, sigma: 2) (with centered predictors)
                     slope ~ Normal(mu: 0, sigma: 1)
                     treatment ~ Normal(mu: 0, sigma: 1)
                     x:treatment ~ Normal(mu: 0, sigma: 1)
@@ -824,7 +825,7 @@ class TestRepresentations:
                 Expression: + (amplitude * exp(-rate * x))
 
                 Common-level effects
-                    Intercept ~ Normal(mu: 0, sigma: 1)
+                    Intercept ~ Normal(mu: 0, sigma: 1) (with centered predictors)
                     z ~ Normal(mu: 0, sigma: 1)
 
             sigma (link: log)
@@ -833,7 +834,7 @@ class TestRepresentations:
         Nonlinear:
             rate
                 Common-level effects
-                    rate_Intercept ~ Normal(mu: 0.5, sigma: 0.5)
+                    rate_Intercept ~ Normal(mu: 0.5, sigma: 0.5) (with centered predictors)
                     rate_z ~ Normal(mu: 0, sigma: 0.5)
 
                 Group-level effects

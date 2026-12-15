@@ -140,11 +140,10 @@ class Model:
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
     center_predictors : bool, optional
-        If `True` (default), center predictors in formulas that include an intercept
-        by subtracting their means. The centering is undone after sampling to provide
-        the actual intercept in all conditional parameters that have an intercept. Note
-        that this changes the interpretation of the prior on the intercept because it refers
-        to the intercept of the centered data.
+        If `True` (default), subtract the training column means from common predictors
+        in formulas with an intercept. The intercept prior then applies at those means.
+        Bambi reports intercepts on the original predictor scale in both prior and
+        posterior samples.
     extra_namespace : dict, optional
         Additional user supplied variables with transformations or data to include in the
         environment where the formula is evaluated. Defaults to `None`.
@@ -1885,7 +1884,10 @@ def make_priors_summary(parameter: Conditional, width=96) -> str:
         priors_common.append(f"{name} ~ {joint.prior.dist_repr(width=width - 4)}")
 
     if parameter.intercept_term:
-        priors_common.insert(0, parameter.intercept_term.dist_repr(width=width - 4))
+        intercept = parameter.intercept_term.dist_repr(width=width - 4)
+        if parameter.center_predictors:
+            intercept += " (with centered predictors)"
+        priors_common.insert(0, intercept)
 
     # Group-specific effects
     priors_group = [
