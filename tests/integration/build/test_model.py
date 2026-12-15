@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 import bambi as bmb
+from bambi.backend.pymc.terms.group_specific import NONCENTERED_DISTRIBUTIONS
 from bambi.terms import CommonTerm, GroupSpecificTerm, InterceptTerm, ResponseTerm
 
 
@@ -566,11 +567,11 @@ class TestNoncentered:
                 noncentered={"vv": True},
             )
 
-    def test_non_normal_prior_with_noncentered_true_raises(self, data_random_n100):
-        """Noncentered group effects require a normal prior."""
+    def test_unsupported_noncentered_prior_raises(self, data_random_n100):
+        """The error lists supported priors and explains how to use the centered parametrization."""
         prior = bmb.Prior(
-            "StudentT",
-            nu=4,
+            "SkewNormal",
+            alpha=2,
             mu=0,
             sigma=bmb.Prior("HalfNormal", sigma=1),
             noncentered=True,
@@ -580,11 +581,11 @@ class TestNoncentered:
             data_random_n100,
             priors={"continuous2|binary_cat": prior},
         )
-        with pytest.raises(
-            NotImplementedError,
-            match=r"non-centered parametrization is only supported for Normal priors, got StudentT",
-        ):
+
+        with pytest.raises(NotImplementedError, match=r"SkewNormal.*noncentered=False") as exc:
             model.build()
+
+        assert ", ".join(NONCENTERED_DISTRIBUTIONS) in str(exc.value)
 
 
 class TestAliases:

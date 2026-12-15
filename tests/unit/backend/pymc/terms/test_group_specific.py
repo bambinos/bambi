@@ -3,6 +3,7 @@ import pymc as pm
 import pytest
 
 from bambi.backend.pymc.terms.group_specific import build_distribution
+from bambi.backend.pymc.utils import loc_scale_transform
 from bambi.priors import Prior
 
 
@@ -106,12 +107,11 @@ class TestNoncenteredNormalLocation:
         assert effect.shape == (11, 2, 2)
         np.testing.assert_allclose(effect, mu[:, None, :] + offset * sigma[:, None, :])
 
+    def test_location_hyperprior_with_fixed_scale(self, model):
+        """A random location enables non-centering even when the scale is fixed."""
+        prior = Prior("Normal", mu=Prior("Normal", mu=2, sigma=1), sigma=2)
 
-def test_noncentered_normal_requires_random_scale():
-    """Reject a random Normal location with fixed scale when non-centering is enabled."""
-    prior = Prior("Normal", mu=Prior("Normal", mu=2, sigma=1), sigma=1)
-    model = pm.Model(coords={"group": ["a", "b"]})
-    model.__bambi_attrs__ = {"offset_terms": []}
+        rv = build_distribution(prior, "effect", ("group",), (), (), True, None, model)
 
-    with pytest.raises(NotImplementedError, match="non-centered parametrization"):
-        build_distribution(prior, "effect", ("group",), (), (), True, None, model)
+        assert model.rvs_to_transforms[rv] is loc_scale_transform
+        assert model.__bambi_attrs__["offset_terms"] == ["effect"]
