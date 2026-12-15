@@ -4,6 +4,7 @@ import pytensor.tensor as pt
 from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
+from bambi.backend.pymc.terms.intercept import build_centered_intercept
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
@@ -54,6 +55,31 @@ def shape_prior_arg(
     return np.broadcast_to(value, shape)
 
 
+def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.Variable:
+    """Build the prior for an intercept or a common coefficient outside a block."""
+    param_shape = tuple(len(coord) for coord in coords.values())
+    dist = get_distribution_from_prior(term.prior)
+    op = getattr(dist, "rv_op", None)
+
+    # Only apply shape_prior_arg when all distribution parameters are inherently scalar.
+    # ndims_params gives the number of dimensions each parameter requires before
+    # broadcasting. Normal has [0, 0] (scalar mu and sigma), MvNormal has [1, 2]
+    # (vector mu and matrix cov).
+    scalar_params = isinstance(op, RandomVariable) and not any(op.ndims_params)
+    kwargs = {}
+    for name, value in term.prior.args.items():
+        if isinstance(value, Marginal):
+            value = model[value.label]
+        if scalar_params:
+            value = shape_prior_arg(value, param_shape)
+        kwargs[name] = value
+
+    with model:
+        if offset is not None:
+            return build_centered_intercept(term, dist, kwargs, coords, offset)
+        return dist(term.label, **kwargs, dims=tuple(coords))
+
+
 def build_common_term(
     term_info, param_spec: ParamSpec, model: pm.Model, coefficient=None
 ) -> tuple[pt.Variable, pt.Variable]:
@@ -76,33 +102,14 @@ def build_common_term(
     response_coords = coords_for_coefficients(param_spec, model)
 
     param_coords = coords | response_coords
-    param_dims = tuple(param_coords)
-    param_shape = tuple(len(coord) for coord in param_coords.values())
-
-    with model:
-        if coefficient is None:
-            dist = get_distribution_from_prior(term.prior)
-            op = getattr(dist, "rv_op", None)
-
-            # Only apply shape_prior_arg when all distribution parameters are inherently scalar.
-            # ndims_params gives the number of dimensions each parameter requires before
-            # broadcasting. Normal has [0, 0] (scalar mu and sigma), MvNormal has [1, 2]
-            # (vector mu and matrix cov).
-            scalar_params = isinstance(op, RandomVariable) and not any(op.ndims_params)
-            kwargs = {}
-            for name, value in term.prior.args.items():
-                if isinstance(value, Marginal):
-                    value = model[value.label]
-                if scalar_params:
-                    value = shape_prior_arg(value, param_shape)
-                kwargs[name] = value
-
-            coefficient = dist(param_name, **kwargs, dims=param_dims)
-        else:
-            # Restore the term's own axes after slicing the block coefficients.
-            coefficient = pm.Deterministic(
-                param_name, coefficient.reshape(param_shape), dims=param_dims
-            )
+    if coefficient is None:
+        coefficient = build_coefficient(term, param_coords, model)
+    else:
+        # Restore the term's own axes after slicing the block coefficients.
+        shape = tuple(len(coord) for coord in param_coords.values())
+        coefficient = pm.Deterministic(
+            param_name, coefficient.reshape(shape), dims=tuple(param_coords), model=model
+        )
 
     data = flatten_data(model[data_name], coords)
     param = flatten_param(coefficient, coords, response_coords)

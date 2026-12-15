@@ -219,10 +219,7 @@ class TestCenteredPredictors(ModelComparison):
             design = pt.stack([hp_data, wt_data, drat_data], axis=1)
             coefficients = pt.concatenate([beta_hp[None], beta_wt[None], beta_drat[None]])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             common_effect = intercept + pt.dot(centered_design, coefficients)
@@ -259,10 +256,7 @@ class TestCategoricalPredictor(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
 
             difference = pm.Normal("cat2", np.zeros(1), scales, dims="cat2_dim_reduced")
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * difference)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_contrast_data = contrast_data - means
             common_effect = intercept + pt.dot(centered_contrast_data, difference)
@@ -306,10 +300,7 @@ class TestNumericInteraction(ModelComparison):
             coefficients = pt.concatenate(
                 [beta_age[None], beta_abdomen[None], beta_interaction[None]]
             )
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             common_effect = intercept + pt.dot(centered_design, coefficients)
@@ -358,10 +349,7 @@ class TestNumCatInteraction(ModelComparison):
             design = pt.concatenate([hp_data[:, None], manual_data, interaction_data], axis=1)
             coefficients = pt.concatenate([beta_hp[None], beta_manual, beta_interaction])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             common_effect = intercept + pt.dot(centered_design, coefficients)
@@ -429,10 +417,7 @@ class TestFactorialSumContrasts(ModelComparison):
                 [beta_race.reshape((-1,)), beta_object.reshape((-1,)), beta_interaction.flatten()]
             )
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             common_effect = intercept + pt.dot(centered_design, coefficients)
@@ -512,12 +497,7 @@ class TestOrthogonalPolynomial(ModelComparison):
             observed = pm.Data("mpg_data", y, dims="__obs__")
 
             coefficients = pm.Normal("poly(hp, 2)", np.zeros(2), np.array([10.0, 5.0]), dims=dim)
-            intercept = pm.Normal(
-                "Intercept_centered", response_mean, 2.5 * response_scale, shape=()
-            )
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, 2.5 * response_scale, shape=())
 
             centered_value = design.reshape((design.shape[0], -1)) - means
             common_effect = intercept + pt.dot(centered_value, coefficients)
@@ -564,10 +544,7 @@ class TestCustomPredictor(ModelComparison):
             design = pt.stack([age_data, hinge_data], axis=1)
             coefficients = pt.concatenate([beta_age[None], beta_hinge[None]])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             common_effect = intercept + pt.dot(centered_design, coefficients)
@@ -643,10 +620,7 @@ class TestCommonGroupSlopes(ModelComparison):
             observed = pm.Data("Reaction_data", y, dims="__obs__")
 
             slope = pm.Normal("Days", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             subject_intercept_scale = pm.HalfNormal("1|Subject_sigma", intercept_scale, shape=())
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", slope_scale, shape=())
@@ -801,10 +775,7 @@ class TestTreatmentCodedGroupEffects(ModelComparison):
             observed = pm.Data("value_data", y, dims="__obs__")
 
             difference = pm.Normal("condition", np.zeros(1), scales, dims=dim)
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * difference)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             study_intercept_scale = pm.HalfNormal("1|study_sigma", intercept_scale, shape=())
             study_contrast_scale = pm.HalfNormal("condition|study_sigma", scales, dims=dim)
@@ -895,10 +866,7 @@ class TestCrossedSumContrasts(ModelComparison):
             )
             coefficients = pt.concatenate([beta_race, beta_object, beta_interaction.flatten()])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             subject_intercept_scale = pm.HalfNormal("1|subject_sigma", intercept_scale, shape=())
             subject_race_scale = pm.HalfNormal("S(race)|subject_sigma", scales[:1], dims=race_dim)
@@ -981,10 +949,7 @@ class TestNestedGroupIntercepts(ModelComparison):
             observed = pm.Data("Y_data", y, dims="__obs__")
 
             slope = pm.Normal("continuous", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             site_scale = pm.HalfNormal("1|site_sigma", intercept_scale, shape=())
             site_item_scale = pm.HalfNormal("1|site:item_sigma", intercept_scale, shape=())
@@ -1039,10 +1004,7 @@ class TestGroupInteractions(ModelComparison):
             design = pt.stack([hp_data, wt_data, interaction_data], axis=1)
             coefficients = pt.concatenate([beta_hp[None], beta_wt[None], beta_interaction[None]])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             transmission_scale = pm.HalfNormal("hp:wt|am_sigma", scales[2], shape=())
 
@@ -1140,10 +1102,7 @@ class TestSparseGroupEffects(ModelComparison):
             design = pt.stack([condition_data, age_data, gender_data], axis=1)
             coefficients = pt.concatenate([beta_condition[None], beta_age[None], beta_gender[None]])
 
-            intercept = pm.Normal("Intercept_centered", np.float64(4), np.float64(2), shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", np.float64(4), np.float64(2), shape=())
 
             person_scale = pm.InverseGamma(
                 "1|uid_sigma", alpha=np.float64(4), beta=np.float64(3), shape=()
@@ -1222,10 +1181,7 @@ class TestGroupSpecificBSplines(ModelComparison):
             observed = pm.Data("Reaction_data", y, dims="__obs__")
 
             coefficients = pm.Normal("bs(Days, df=4)", np.zeros(4), scales, dims=basis_dim)
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             subject_scale = pm.HalfNormal("bs(Days, df=4)|Subject_sigma", scales, dims=basis_dim)
 
@@ -1285,10 +1241,7 @@ class TestMixedParameterizations(ModelComparison):
             observed = pm.Data("Reaction_data", y, dims="__obs__")
 
             slope = pm.Normal("Days", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             subject_intercept_scale = pm.HalfNormal("1|Subject_sigma", np.float64(100), shape=())
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", np.float64(20), shape=())
@@ -1399,20 +1352,12 @@ class TestDistributionalBSplines(ModelComparison):
             mean_coefficients = pm.Normal(
                 "bs(times, df=6)", np.zeros(6), coefficient_scales, dims=mean_dim
             )
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * mean_coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             scale_coefficients = pm.Normal(
                 "sigma_bs(times, df=5)", np.zeros(5), np.ones(5), dims=scale_dim
             )
-            scale_intercept = pm.Normal(
-                "sigma_Intercept_centered", np.float64(0), np.float64(1), shape=()
-            )
-            intercept_adjustment_2 = pt.sum(scale_means * scale_coefficients)
-            scale_intercept_value = scale_intercept - intercept_adjustment_2
-            pm.Deterministic("sigma_Intercept", scale_intercept_value)
+            scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
 
             mean_design = mean_design.reshape((mean_design.shape[0], -1))
             centered_mean_design = mean_design - means
@@ -1471,10 +1416,7 @@ class TestCategoricalLocationScale(ModelComparison):
             design = pt.concatenate([hp_data[:, None], wt_data[:, None], manual_data], axis=1)
             coefficients = pt.concatenate([beta_hp[None], beta_wt[None], beta_manual])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             centered_design_contribution = pt.dot(centered_design, coefficients)
@@ -1522,10 +1464,7 @@ class TestDistributionalGroupEffects(ModelComparison):
             observed = pm.Data("Reaction_data", reaction, dims="__obs__")
 
             slope = pm.Normal("Days", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             subject_intercept_scale = pm.HalfNormal("1|Subject_sigma", intercept_scale, shape=())
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", slope_scale, shape=())
@@ -1595,18 +1534,10 @@ class TestLogMeanSoftplusScale(ModelComparison):
             observed = pm.Data("siri_data", siri, dims="__obs__")
 
             abdomen_slope = pm.Normal("abdomen", np.float64(0), np.float64(0.03), shape=())
-            intercept = pm.Normal("Intercept_centered", np.float64(3), np.float64(0.5), shape=())
-            intercept_adjustment = pt.sum(abdomen_mean * abdomen_slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", np.float64(3), np.float64(0.5), shape=())
 
             age_slope = pm.Normal("sigma_age", np.float64(0), np.float64(0.1), shape=())
-            scale_intercept = pm.Normal(
-                "sigma_Intercept_centered", np.float64(5), np.float64(2), shape=()
-            )
-            intercept_adjustment_2 = pt.sum(age_mean * age_slope[None])
-            scale_intercept_value = scale_intercept - intercept_adjustment_2
-            pm.Deterministic("sigma_Intercept", scale_intercept_value)
+            scale_intercept = pm.Normal("sigma_Intercept", np.float64(5), np.float64(2), shape=())
 
             centered_abdomen_data = abdomen_data[:, None] - abdomen_mean
             log_mu = intercept + pt.dot(centered_abdomen_data, abdomen_slope[None])
@@ -1657,10 +1588,7 @@ class TestPenalizedScaleSpline(ModelComparison):
             mean_coefficients = pm.Normal(
                 "bs(times, df=6)", np.zeros(6), coefficient_scales, dims=mean_dim
             )
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * mean_coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             curvature_scale = pm.HalfNormal("sigma_cr(times, df=5)_sigma", np.float64(1), shape=())
             scale_coefficients_mean = pt.concatenate(
@@ -1733,18 +1661,10 @@ class TestScalePriorUpdate(ModelComparison):
             design = pt.stack([wt_data, hp_data], axis=1)
             coefficients = pt.concatenate([beta_wt[None], beta_hp[None]])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             scale_wt = pm.Normal("sigma_wt", np.float64(0.25), np.float64(0.1), shape=())
-            scale_intercept = pm.Normal(
-                "sigma_Intercept_centered", np.float64(0), np.float64(1), shape=()
-            )
-            intercept_adjustment_2 = pt.sum(wt_mean * scale_wt[None])
-            scale_intercept_value = scale_intercept - intercept_adjustment_2
-            pm.Deterministic("sigma_Intercept", scale_intercept_value)
+            scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
 
             centered_design = design - means
             centered_design_contribution = pt.dot(centered_design, coefficients)
@@ -2000,10 +1920,7 @@ class TestGroupedThinPlateCurvature(ModelComparison):
             observed = pm.Data("y_data", y, dims="__obs__")
 
             group_effects = pm.Normal("group", np.zeros(2), group_scales, dims="group_dim_reduced")
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * group_effects)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             curvature_scale = pm.HalfNormal(f"{term}_sigma", response_scale, shape=())
             linear_mean = pt.broadcast_to(np.float64(0), (len(groups),))[:, None]
@@ -2150,10 +2067,7 @@ class TestAdditiveSmooths(ModelComparison):
             observed = pm.Data("temperature_data", temperature, dims="__obs__")
 
             site_effect = pm.Normal("site", np.zeros(1), site_scales, dims="site_dim_reduced")
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * site_effect)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             seasonal_scale = pm.HalfNormal(f"{seasonal}_sigma", np.float64(8), shape=())
             seasonal_coefficients_mean = pt.broadcast_to(np.float64(0), (8,))
@@ -2575,10 +2489,7 @@ class TestAliasedHSGPs(ModelComparison):
             observed = pm.Data("y_data", y, dims="__obs__")
 
             slope = pm.Normal("x0", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             global_amplitude = pm.Exponential("global_curve_sigma", lam=np.float64(1), shape=())
             global_lengthscale = pm.InverseGamma(
@@ -2675,10 +2586,7 @@ class TestHSGPScalePredictor(ModelComparison):
             mean_coefficients = pm.Normal(
                 "bs(times, df=6)", np.zeros(6), coefficient_scales, dims=mean_dim
             )
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * mean_coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
             amplitude = pm.Exponential(f"{term}_sigma", lam=np.float64(1), shape=())
@@ -2913,10 +2821,7 @@ class TestNonlinearNumericPredictor(ModelComparison):
             observed = pm.Data("y_data", y, dims="__obs__")
 
             slope = pm.Normal("a_z", np.float64(0), np.float64(1), shape=())
-            intercept = pm.Normal("a_Intercept_centered", np.float64(1), np.float64(1), shape=())
-            intercept_adjustment = pt.sum(z_mean * slope[None])
-            a_Intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("a_Intercept", a_Intercept_value)
+            intercept = pm.Normal("a_Intercept", np.float64(1), np.float64(1), shape=())
             amplitude = pm.Normal("b", np.float64(4), np.float64(2), shape=())
             decay_mean = np.log(0.8)
             decay = pm.LogNormal("k", decay_mean, np.float64(0.5), shape=())
@@ -2968,10 +2873,7 @@ class TestNonlinearMeanScale(ModelComparison):
             observed = pm.Data("y_data", y, dims="__obs__")
 
             slope = pm.Normal("x", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
             noise_floor = pm.HalfNormal("s0", np.float64(1), shape=())
             relative_noise = pm.HalfNormal("cv", np.float64(0.3), shape=())
 
@@ -3025,10 +2927,7 @@ class TestNonlinearSplineMean(ModelComparison):
             observed = pm.Data("accel_data", accel, dims="__obs__")
 
             coefficients = pm.Normal("bs(times, df=6)", np.zeros(6), coefficient_scales, dims=dim)
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
             noise_floor = pm.HalfNormal("s0", np.float64(20), shape=())
             amplitude = pm.HalfNormal("a", np.float64(60), shape=())
             timescale_mean = np.log(15)
@@ -3115,10 +3014,7 @@ class TestTwoSidedTruncation(ModelComparison):
             ub = pm.Data("ub_data", upper, dims="__obs__")
 
             slope = pm.Normal("age", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_age_data = age_data[:, None] - means
             centered_age_data_contribution = pt.dot(centered_age_data, slope[None])
@@ -3160,10 +3056,7 @@ class TestConstrained(ModelComparison):
             observed = pm.Data("siri_data", siri, dims="__obs__")
 
             slope = pm.Normal("abdomen", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_abdomen_data = abdomen_data[:, None] - means
             centered_abdomen_data_contribution = pt.dot(centered_abdomen_data, slope[None])
@@ -3216,10 +3109,7 @@ class TestFrequencyWeights(ModelComparison):
             weights = pm.Data("reps_data", reps, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), np.float64(1), shape=())
-            intercept = pm.Normal("Intercept_centered", np.float64(0), np.float64(2), shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", np.float64(0), np.float64(2), shape=())
 
             centered_x_data = x_data[:, None] - means
             centered_x_data_contribution = pt.dot(centered_x_data, slope[None])
@@ -3309,10 +3199,7 @@ class TestAdditiveOffset(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_x_data = x_data[:, None] - means
             baseline = intercept + pt.dot(centered_x_data, slope[None])
@@ -3362,20 +3249,12 @@ class TestMissingPredictors(ModelComparison):
             design = pt.stack([condition_data, age_data], axis=1)
             coefficients = pt.concatenate([beta_condition[None], beta_age[None]])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             participant_sd = pm.HalfNormal("1|uid_sigma", intercept_scale, shape=())
 
             beta_gender = pm.Normal("sigma_gender", np.float64(0), np.float64(1), shape=())
-            scale_intercept = pm.Normal(
-                "sigma_Intercept_centered", np.float64(0), np.float64(1), shape=()
-            )
-            intercept_adjustment_2 = pt.sum(gender_mean * beta_gender[None])
-            scale_intercept_value = scale_intercept - intercept_adjustment_2
-            pm.Deterministic("sigma_Intercept", scale_intercept_value)
+            scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
 
             individual_effect = noncentered_normal("1|uid", participant_sd, dims="uid_dim")
             centered_design = design - means
@@ -3422,10 +3301,7 @@ class TestLogScaleOffset(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
             scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
 
             centered_x_data = x_data[:, None] - means
@@ -3478,10 +3354,7 @@ class TestRowwiseTruncation(ModelComparison):
             design = pt.concatenate([x_data[:, None], contrast_data], axis=1)
             coefficients = pt.concatenate([beta_x[None], beta_contrast])
 
-            intercept = pm.Normal("Intercept_centered", response_mean, intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
             centered_design = design - means
             centered_design_contribution = pt.dot(centered_design, coefficients)
@@ -3535,12 +3408,7 @@ class TestMulticolumnHorseshoe(ModelComparison):
             coefficients_value = standard_coefficients * global_scale * local_scales
             coefficients = pm.Deterministic(term, coefficients_value, dims=dim)
 
-            intercept = pm.Normal(
-                "Intercept_centered", response_mean, 2.5 * response_scale, shape=()
-            )
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", response_mean, 2.5 * response_scale, shape=())
 
             centered_design = design - means
             centered_design_contribution = pt.dot(centered_design, coefficients)
@@ -3590,10 +3458,7 @@ class TestCustomLikelihood(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), slope_scale, shape=())
-            intercept = pm.Normal("Intercept_centered", np.float64(0), intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * slope[None])
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", np.float64(0), intercept_scale, shape=())
 
             centered_x_data = x_data[:, None] - means
             centered_x_data_contribution = pt.dot(centered_x_data, slope[None])
@@ -3639,10 +3504,7 @@ class TestBoundedMeanLink(ModelComparison):
             design = pt.stack([hp_data, wt_data], axis=1)
             coefficients = pt.concatenate([beta_hp[None], beta_wt[None]])
 
-            intercept = pm.Normal("Intercept_centered", np.float64(0), intercept_scale, shape=())
-            intercept_adjustment = pt.sum(means * coefficients)
-            intercept_value = intercept - intercept_adjustment
-            pm.Deterministic("Intercept", intercept_value)
+            intercept = pm.Normal("Intercept", np.float64(0), intercept_scale, shape=())
 
             centered_design = design - means
             eta = intercept + pt.dot(centered_design, coefficients)
