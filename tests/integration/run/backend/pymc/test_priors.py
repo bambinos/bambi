@@ -88,24 +88,32 @@ def test_plot_priors_selects_requested_term(term):
 
 
 @pytest.mark.parametrize(
-    "prior",
+    "priors",
     [
-        bmb.Prior("Normal", mu=0, sigma=2),
-        bmb.Prior("Uniform", lower=1, upper=2),
-        bmb.Prior("HalfStudentT", nu=4, sigma=2),
+        {"Intercept": bmb.Prior("Normal", mu=0, sigma=2)},
+        {"Intercept": bmb.Prior("Uniform", lower=1, upper=2)},
+        {"Intercept": bmb.Prior("HalfStudentT", nu=4, sigma=2)},
+        {
+            "upper": bmb.Prior("LogNormal", mu=0, sigma=1),
+            "Intercept": bmb.Prior("Uniform", lower=0, upper=bmb.Param("upper")),
+        },
     ],
-    ids=["normal", "bounded", "positive"],
+    ids=["normal", "bounded", "positive", "random-upper-bound"],
 )
-def test_centered_intercept_sampling_coordinates(prior):
+def test_centered_intercept_sampling_coordinates(priors):
     """The log density and gradient match an explicitly centered PyMC model."""
     data = pd.DataFrame({"x": [8.0, 10.0, 12.0], "y": [1.0, 2.0, 1.5]})
-    priors = {"Intercept": prior, "x": bmb.Prior("Normal", mu=0, sigma=1), "sigma": 1}
+    priors = {**priors, "x": bmb.Prior("Normal", mu=0, sigma=1), "sigma": 1}
     model = bmb.Model("y ~ x", data, priors=priors)
     model.build()
     actual = model.backend.model
     with pm.Model() as expected:
+        prior = priors["Intercept"]
+        args = prior.args.copy()
+        if "upper" in priors:
+            args["upper"] = pm.LogNormal("upper", mu=0, sigma=1)
         slope = pm.Normal("x")
-        intercept = getattr(pm, prior.name)("Intercept", **prior.args)
+        intercept = getattr(pm, prior.name)("Intercept", **args)
         mu = intercept + slope * (data.x.to_numpy() - data.x.mean())
         pm.Normal("y", mu, 1, observed=data.y.to_numpy())
 
