@@ -9,9 +9,13 @@ from formulae.transforms import BSpline, Polynomial, Scale
 from scipy.sparse import csr_matrix
 
 import bambi as bmb
-from bambi.backend.pymc.utils import make_weighted_distribution
+from bambi.backend.pymc.utils import loc_scale_transform, make_weighted_distribution
 
-from tests.integration.build.backend.pymc.helpers import ModelComparison, noncentered_normal
+from tests.integration.build.backend.pymc.helpers import (
+    ModelComparison,
+    assert_models_equivalent,
+    noncentered_normal,
+)
 
 from bambi.transformations import CCSpline, CRSpline, HSGP, TPSpline, censored
 
@@ -589,6 +593,49 @@ class TestCenteredGroupIntercepts(ModelComparison):
             pm.Normal("Y", mu, sigma, observed=observed, dims="__obs__")
 
         return model
+
+
+@pytest.mark.parametrize(
+    "dist, loc, scale, shape",
+    [
+        (pm.Normal, "mu", "sigma", {}),
+        (pm.StudentT, "mu", "sigma", {"nu": 4.0}),
+        (pm.Laplace, "mu", "b", {}),
+        (pm.Cauchy, "alpha", "beta", {}),
+        (pm.Logistic, "mu", "s", {}),
+        (pm.Gumbel, "mu", "beta", {}),
+        (pm.Moyal, "mu", "sigma", {}),
+        (pm.SkewStudentT, "mu", "sigma", {"a": 3.0, "b": 5.0}),
+    ],
+)
+def test_noncentered_group_intercepts_with_fixed_scale(sleepstudy, dist, loc, scale, shape):
+    """Group intercepts and their standardized offsets match the explicit PyMC graph."""
+    location_prior = bmb.Prior("Normal", mu=300, sigma=50)
+    prior = bmb.Prior(dist.__name__, **{loc: location_prior, scale: 30, **shape})
+    model = bmb.Model(
+        "Reaction ~ 0 + (1 | Subject)", sleepstudy, priors={"1|Subject": prior, "sigma": 40.0}
+    )
+    subjects, subject_codes = group_codes(sleepstudy["Subject"])
+    coords = {"__obs__": range(len(sleepstudy)), "Subject_dim": subjects}
+    with pm.Model(coords=coords) as expected:
+        subject = pm.Data("Subject__idx", subject_codes, dims="__obs__")
+        observed = pm.Data("Reaction_data", sleepstudy["Reaction"].to_numpy(), dims="__obs__")
+        location = pm.Normal(f"1|Subject_{loc}", np.float64(300), np.float64(50), shape=())
+        args = {name: np.full(len(subjects), value) for name, value in shape.items()}
+        args[loc] = location
+        args[scale] = np.full(len(subjects), 30.0)
+        intercepts = dist("1|Subject", **args, dims="Subject_dim", transform=loc_scale_transform)
+        offset = (intercepts - location) / args[scale]
+        pm.Deterministic("1|Subject_offset", offset, dims="Subject_dim")
+        mu = pm.Deterministic("mu", intercepts[subject], dims="__obs__")
+        sigma = pm.Data("sigma", 40.0)
+        pm.Normal("Reaction", mu, sigma, observed=observed, dims="__obs__")
+
+    model.build()
+    # Only the sampling model exposes the offset as a deterministic for comparison.
+    actual = model.backend._sampling_model(omit_offsets=False)
+
+    assert_models_equivalent(actual, expected)
 
 
 class TestCommonGroupSlopes(ModelComparison):

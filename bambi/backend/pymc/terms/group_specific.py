@@ -12,6 +12,19 @@ from bambi.parameters import Marginal
 from bambi.priors import Prior
 from bambi.families.types import ParamSpec
 
+# LocScaleTransform expects location and scale as the last two inputs of the PyMC RV.
+# The following distributions support it.
+NONCENTERED_DISTRIBUTIONS = {
+    "Normal": pm.Normal,
+    "StudentT": pm.StudentT,
+    "Laplace": pm.Laplace,
+    "Cauchy": pm.Cauchy,
+    "Logistic": pm.Logistic,
+    "Gumbel": pm.Gumbel,
+    "Moyal": pm.Moyal,
+    "SkewStudentT": pm.SkewStudentT,
+}
+
 
 def build_group_specific_term_dot(
     term_info: GroupSpecificTermInfo, param_spec: ParamSpec, model: pm.Model
@@ -162,30 +175,20 @@ def build_distribution(
         else:
             kwargs[name] = shape_prior_arg(value, shape)
 
+    dist = get_distribution_from_prior(prior)
     effective_noncentered = prior.noncentered if prior.noncentered is not None else noncentered
 
     if effective_noncentered and any(isinstance(v, pt.TensorVariable) for v in kwargs.values()):
-        # non-centered is only relevant when distribution arguments are random variables.
-        if prior.name == "Normal" and isinstance(kwargs.get("sigma", None), pt.TensorVariable):
-            # A transformation handles the non-centered transformation
-            # If needed, offsets are incorporated later in the so called sampling model.
-            with model:
-                rv = pm.Normal(
-                    label,
-                    mu=kwargs.get("mu", 0),
-                    sigma=kwargs["sigma"],
-                    dims=dims,
-                    transform=loc_scale_transform,
-                )
-            model.__bambi_attrs__["offset_terms"].append(label)
-            return rv
-
-        raise NotImplementedError(
-            "The non-centered parametrization is only supported for Normal priors, "
-            f"got {prior.name}."
-        )
-
-    dist = get_distribution_from_prior(prior)
+        if dist not in NONCENTERED_DISTRIBUTIONS.values():
+            raise NotImplementedError(
+                f"Non-centered parametrization is not supported for {prior.name} priors. "
+                f"Supported priors are {', '.join(NONCENTERED_DISTRIBUTIONS)}. "
+                "Set noncentered=False on the prior."
+            )
+        with model:
+            rv = dist(label, **kwargs, dims=dims, transform=loc_scale_transform)
+        model.__bambi_attrs__["offset_terms"].append(label)
+        return rv
 
     with model:
         rv = dist(label, **kwargs, dims=dims)
