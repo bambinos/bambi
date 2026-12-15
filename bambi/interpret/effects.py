@@ -371,6 +371,25 @@ def _join_prediction_data(preds_data: DataFrame, stats_data: DataFrame) -> DataF
     return expanded_data.join(stats_data.reset_index(drop=True))
 
 
+def _predict(model: Model, idata: DataTree, data: DataFrame, kind: str, group: str) -> DataTree:
+    if group not in ("posterior", "prior"):
+        raise ValueError("'group' must be either 'posterior' or 'prior'.")
+    if group not in idata:
+        raise ValueError(f"'idata' does not contain a '{group}' group.")
+    if group == "posterior":
+        return model.predict(idata, data=data, kind=kind, inplace=False)
+
+    # Model.predict reads parameter draws from the posterior group.
+    result = idata.copy()
+    result["posterior"] = idata["prior"].dataset
+    model.predict(result, data=data, kind=kind)
+    if "posterior" in idata:
+        result["posterior"] = idata["posterior"]
+    else:
+        del result["posterior"]
+    return result
+
+
 def _build_predictions(
     model: Model,
     idata: DataTree,
@@ -378,6 +397,7 @@ def _build_predictions(
     conditional: str | list[str] | dict[str, ConditionalValues] | None,
     target: str,
     transforms: dict | None,
+    group: str,
 ) -> tuple[DataTree, DataFrame, list[str], str, str, Callable]:
     """Shared prediction pipeline for comparisons and slopes.
 
@@ -387,20 +407,23 @@ def _build_predictions(
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     focal_variable : Series
         The focal variable values (contrast values for comparisons,
         [x, x+eps] pairs for slopes).
     conditional : str, list, dict, or None
         Variables to condition on.
     target : str
-        Which quantity to extract. `"mean"` for the posterior of the parent
-        parameter, the response variable name for posterior predictive samples, or a
+        Which quantity to extract. `"mean"` for draws of the parent
+        parameter, the response variable name for predictive samples, or a
         distributional component name.
     transforms : dict or None
         Dictionary of transformations.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws.
+
     Returns
     -------
     tuple
@@ -440,12 +463,7 @@ def _build_predictions(
         if trials_name is not None and trials_name not in preds_data:
             preds_data[trials_name] = 1
 
-    pred_kwargs = {
-        "idata": idata,
-        "data": preds_data,
-        "inplace": False,
-    }
-    preds_idata = model.predict(**pred_kwargs, kind=target_info.predict_kind)
+    preds_idata = _predict(model, idata, preds_data, target_info.predict_kind, group)
 
     compare_idata = create_datatree(preds_idata, preds_data)
 
@@ -469,24 +487,25 @@ def predictions(
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
     transforms: dict | None = None,
     sample_new_groups: bool | None = None,
+    group: str = "posterior",
 ) -> Result:
     """Compute conditional adjusted predictions.
 
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     conditional : str, list[str], dict[str, ConditionalValues], or None
         Variables to condition on for predictions.
     average_by : str, list or None
         Variables to average predictions over.
     target : str
-        Which quantity to extract. `"mean"` (default) for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for posterior
-        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for the
-        posterior of that component.
+        Which quantity to extract. `"mean"` (default) for draws of the parent
+        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     use_hdi : bool
         Whether to use highest density interval. Default is True.
     prob : float or list[float] or None
@@ -498,12 +517,14 @@ def predictions(
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws. Default is "posterior".
 
     Returns
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw posterior draws).
+        `.draws` (DataTree of raw draws).
 
     Raises
     ------
@@ -539,12 +560,7 @@ def predictions(
         if trials_name is not None and trials_name not in preds_data:
             preds_data[trials_name] = 1
 
-    pred_kwargs = {
-        "idata": idata,
-        "data": preds_data,
-        "inplace": False,
-    }
-    idata = model.predict(**pred_kwargs, kind=target_info.predict_kind)
+    idata = _predict(model, idata, preds_data, target_info.predict_kind, group)
     y_hat = as_dataset(idata[target_info.group])[target_info.var_name]
 
     y_hat = response_transform(y_hat)
@@ -573,24 +589,25 @@ def plot_predictions(
     fig_kwargs: dict[str, Any] | None = None,
     subplot_kwargs: dict[str, str] | None = None,
     on: Axes | Figure | SubFigure | None = None,
+    group: str = "posterior",
 ) -> Figure:
     """Plot conditional adjusted predictions.
 
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     conditional : str, list[str], dict[str, ConditionalValues], or None
         Variables to condition on for predictions.
     average_by : str, list[str], or None
         Variables to average predictions over.
     target : str
-        Which quantity to extract. `"mean"` (default) for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for posterior
-        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for the
-        posterior of that component.
+        Which quantity to extract. `"mean"` (default) for draws of the parent
+        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     use_hdi : bool
         Whether to use highest density interval. Default is True.
     prob : float or list[float] or None
@@ -609,6 +626,8 @@ def plot_predictions(
         Overrides default plotting sequence (main, group, panel).
     on : Axes, Figure, SubFigure, or None
         Matplotlib target on which to draw the plot. If None, a new figure is created.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws. Default is "posterior".
 
     Returns
     -------
@@ -635,6 +654,7 @@ def plot_predictions(
         use_hdi=use_hdi,
         prob=prob,
         transforms=transforms,
+        group=group,
     )
 
     df_plot = result.summary
@@ -663,15 +683,16 @@ def comparisons(
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
     transforms: dict | None = None,
     sample_new_groups: bool | None = None,
+    group: str = "posterior",
 ) -> Result:
     """Compute conditional adjusted comparisons.
 
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     contrast : str or dict[str, ConditionalValues]
         Variable(s) to create contrasts for.
     conditional : str, list[str], dict[str, ConditionalValues], or None
@@ -695,12 +716,14 @@ def comparisons(
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws. Default is "posterior".
 
     Returns
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw posterior draws).
+        `.draws` (DataTree of raw draws).
 
     Raises
     ------
@@ -716,20 +739,23 @@ def comparisons(
     comparison_fn = get_comparison_func(comparison)
     con = ComparisonVariable.from_param(model.data, contrast)
 
-    compare_idata, preds_data, context_columns, var, group, response_transform = _build_predictions(
-        model,
-        idata,
-        con.variable,
-        conditional,
-        target,
-        transforms,
+    compare_idata, preds_data, context_columns, var, pred_group, response_transform = (
+        _build_predictions(
+            model,
+            idata,
+            con.variable,
+            conditional,
+            target,
+            transforms,
+            group,
+        )
     )
 
     compared_draws = compare(
         compare_idata,
         con,
         var,
-        group,
+        pred_group,
         comparison_fn,
     )
 
@@ -784,15 +810,16 @@ def plot_comparisons(
     fig_kwargs: dict[str, Any] | None = None,
     subplot_kwargs: dict[str, str] | None = None,
     on: Axes | Figure | SubFigure | None = None,
+    group: str = "posterior",
 ) -> Figure:
     """Plot conditional adjusted comparisons.
 
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     contrast : str or dict[str, ConditionalValues]
         Variable(s) to create contrasts for.
     conditional : str, list[str], dict[str, ConditionalValues], or None
@@ -800,10 +827,10 @@ def plot_comparisons(
     average_by : str or list or None
         Variables to average comparisons over.
     target : str
-        Which quantity to extract. `"mean"` (default) for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for posterior
-        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for the
-        posterior of that component.
+        Which quantity to extract. `"mean"` (default) for draws of the parent
+        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     comparison : Callable[[DataArray, DataArray], DataArray] or str
         Comparison function or string name. Built-in options: "diff" (difference),
         "ratio" (ratio), "lift" (relative difference). Default is "diff".
@@ -825,6 +852,8 @@ def plot_comparisons(
         Overrides default plotting sequence (main, group, panel).
     on : Axes, Figure, SubFigure, or None
         Matplotlib target on which to draw the plot. If None, a new figure is created.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws. Default is "posterior".
 
     Returns
     -------
@@ -853,6 +882,7 @@ def plot_comparisons(
         use_hdi=use_hdi,
         prob=prob,
         transforms=transforms,
+        group=group,
     )
 
     df_plot = result.summary
@@ -882,6 +912,7 @@ def slopes(
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
     transforms: dict | None = None,
     sample_new_groups: bool | None = None,
+    group: str = "posterior",
 ) -> Result:
     """Compute conditional adjusted slopes.
 
@@ -891,9 +922,9 @@ def slopes(
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     wrt : str or dict
         The predictor variable to compute the slope with respect to. Either a variable
         name (uses mean/mode as evaluation point) or a single-entry dict mapping
@@ -910,10 +941,10 @@ def slopes(
         Default is "dydx". Custom functions should accept (derivative, x, y) DataArrays
         and return a DataArray.
     target : str
-        Which quantity to extract. `"mean"` (default) for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for posterior
-        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for the
-        posterior of that component.
+        Which quantity to extract. `"mean"` (default) for draws of the parent
+        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     use_hdi : bool
         Whether to use highest density interval. Default is True.
     prob : float or list[float] or None
@@ -925,12 +956,14 @@ def slopes(
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws. Default is "posterior".
 
     Returns
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw posterior draws).
+        `.draws` (DataTree of raw draws).
 
     Raises
     ------
@@ -946,21 +979,24 @@ def slopes(
     slope_fn = get_slope_func(slope)
     wrt_var = SlopeVariable.from_param(model.data, wrt, eps)
 
-    compare_idata, preds_data, context_columns, var, group, response_transform = _build_predictions(
-        model,
-        idata,
-        wrt_var.variable,
-        conditional,
-        target,
-        transforms,
+    compare_idata, preds_data, context_columns, var, pred_group, response_transform = (
+        _build_predictions(
+            model,
+            idata,
+            wrt_var.variable,
+            conditional,
+            target,
+            transforms,
+            group,
+        )
     )
 
     # Compute finite-differences
     x_val = wrt_var.variable.iloc[0]
     x_eps_val = wrt_var.variable.iloc[1]
 
-    y_at_x = filter_draws(x_val, compare_idata, group, var, wrt_var.variable)
-    y_at_x_eps = filter_draws(x_eps_val, compare_idata, group, var, wrt_var.variable)
+    y_at_x = filter_draws(x_val, compare_idata, pred_group, var, wrt_var.variable)
+    y_at_x_eps = filter_draws(x_eps_val, compare_idata, pred_group, var, wrt_var.variable)
 
     # Apply response transform before differencing
     y_at_x = response_transform(y_at_x)
@@ -1011,15 +1047,16 @@ def plot_slopes(
     fig_kwargs: dict[str, Any] | None = None,
     subplot_kwargs: dict[str, str] | None = None,
     on: Axes | Figure | SubFigure | None = None,
+    group: str = "posterior",
 ) -> Figure:
     """Plot conditional adjusted slopes.
 
     Parameters
     ----------
     model : Model
-        The fitted Bambi model.
+        The Bambi model.
     idata : DataTree
-        DataTree object containing the posterior samples.
+        DataTree object containing prior or posterior samples.
     wrt : str or dict
         The predictor variable to compute the slope with respect to.
     conditional : str, list[str], dict[str, ConditionalValues], or None
@@ -1033,10 +1070,10 @@ def plot_slopes(
         "eyex" (percent/percent), "eydx" (percent/unit), "dyex" (unit/percent).
         Default is "dydx".
     target : str
-        Which quantity to extract. `"mean"` (default) for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for posterior
-        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for the
-        posterior of that component.
+        Which quantity to extract. `"mean"` (default) for draws of the parent
+        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     use_hdi : bool
         Whether to use highest density interval. Default is True.
     prob : float or list[float] or None
@@ -1055,6 +1092,8 @@ def plot_slopes(
         Overrides default plotting sequence (main, group, panel).
     on : Axes, Figure, SubFigure, or None
         Matplotlib target on which to draw the plot. If None, a new figure is created.
+    group : {"posterior", "prior"}
+        Group in `idata` containing the parameter draws. Default is "posterior".
 
     Returns
     -------
@@ -1084,6 +1123,7 @@ def plot_slopes(
         use_hdi=use_hdi,
         prob=prob,
         transforms=transforms,
+        group=group,
     )
 
     df_plot = result.summary

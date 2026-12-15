@@ -38,7 +38,7 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
     Parameters
     ----------
     preds_idata : DataTree
-        The DataTree object containing posterior samples.
+        The DataTree object containing prior or posterior samples.
     preds_data : DataFrame
         The DataFrame to use as the new observed_data group.
 
@@ -50,7 +50,7 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
     Raises
     ------
     ValueError
-        If the DataTree object does not contain an 'observed_data' group.
+        If the DataTree object does not contain a 'data', 'observed_data', or 'prior' group.
     NotImplementedError
         If the DataTree object has more than one coordinate.
     """
@@ -68,6 +68,10 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
         del new_grid_idata["observed_data"]
         new_grid_idata["observed_data"] = xr_df
         new_grid_idata["data"] = new_grid_idata["observed_data"].ds
+    elif "prior" in new_grid_idata.children:
+        # A prior-only DataTree has no observed response to supply the observation dimension.
+        new_grid_idata["data"] = xr_df.rename({"index": "__obs__"})
+        return new_grid_idata
     else:
         raise ValueError("DataTree object does not contain a 'data' or 'observed_data' group.")
 
