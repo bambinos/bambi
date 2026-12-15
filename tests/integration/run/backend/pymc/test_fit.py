@@ -32,15 +32,23 @@ except ImportError:
 
 @pytest.mark.real_sampling
 def test_pymc_method(data_random_n100):
-    """Test PyMC NUTS method runs successfully with custom settings."""
+    """PyMC returns the intercept on the original scale alongside the fitted mean."""
     model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
+
     result = model.fit(
         inference_method="pymc",
+        include_response_params=True,
         chains=2,
         draws=20,
         tune=20,
         random_seed=1234,
     )
+    posterior = result.posterior
+    expected = posterior["Intercept"].values[..., None] + (
+        posterior["continuous2"].values[..., None] * data_random_n100["continuous2"].to_numpy()
+    )
+
+    np.testing.assert_allclose(posterior["mu"], expected)
     assert result.posterior.attrs["inference_library"] == "pymc"
     assert result.posterior["continuous2"].sizes == {"chain": 2, "draw": 20}
 
@@ -93,11 +101,16 @@ def test_nutpie_method(data_random_n100):
 
 @pytest.mark.real_sampling
 def test_vi_method(data_random_n100):
-    """Test VI can sample requested non-centered offsets from the approximation."""
+    """VI samples preserve the requested offsets and original intercept scale."""
     model = bmb.Model("continuous1 ~ continuous2 + (1|binary_cat)", data_random_n100)
     approximation = model.fit(inference_method="vi", n=200, omit_offsets=False, random_seed=1234)
-    result = approximation.sample(draws=4, random_seed=1234)
 
+    result = approximation.sample(draws=4, random_seed=1234)
+    trace = approximation.sample(draws=4, random_seed=1234, return_inferencedata=False)
+    predicted = model.predict(result, inplace=False)
+
+    np.testing.assert_allclose(trace["Intercept"], result.posterior["Intercept"].values[0])
+    np.testing.assert_allclose(predicted.posterior["mu"], result.posterior["mu"])
     assert result.posterior["continuous2"].shape == (1, 4)
     assert "1|binary_cat_offset" in result.posterior
 
@@ -105,7 +118,7 @@ def test_vi_method(data_random_n100):
 @pytest.mark.real_sampling
 def test_laplace_postprocesses_offsets_and_response_params(data_random_n100):
     """Test Laplace applies posterior output options after computing deterministics."""
-    model = bmb.Model("continuous1 ~ 1 + (1|binary_cat)", data_random_n100)
+    model = bmb.Model("continuous1 ~ continuous2 + (1|binary_cat)", data_random_n100)
 
     idata = model.fit(
         inference_method="laplace",
@@ -126,6 +139,8 @@ def test_laplace_postprocesses_offsets_and_response_params(data_random_n100):
         "1|binary_cat_offset"
     }
     assert idata.posterior["mu"].shape == (1, 4, len(data_random_n100))
+    predicted = model.predict(idata, inplace=False)
+    np.testing.assert_allclose(predicted.posterior["mu"], idata.posterior["mu"])
 
 
 @pytest.mark.parametrize(

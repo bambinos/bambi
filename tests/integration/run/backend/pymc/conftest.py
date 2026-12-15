@@ -6,13 +6,19 @@ import xarray as xr
 import bambi as bmb
 
 
-@pytest.fixture(scope="module", params=[None, 1], ids=["estimated-sigma", "fixed-sigma"])
+@pytest.fixture(
+    scope="module",
+    params=[
+        pytest.param((None, True), id="estimated-sigma-centered"),
+        pytest.param((1, False), id="fixed-sigma-uncentered"),
+    ],
+)
 def _gaussian_draws(request):
     data = pd.DataFrame({"x": [-1.0, 0.0, 1.0, 2.0], "y": [0.2, -0.5, 1.1, 0.7]})
-    sigma = request.param
+    sigma, center = request.param
 
     priors = {"sigma": sigma} if sigma is not None else None
-    model = bmb.Model("y ~ x", data, priors=priors, center_predictors=False)
+    model = bmb.Model("y ~ x", data, priors=priors, center_predictors=center)
     model.build()
 
     dims = ("chain", "draw")

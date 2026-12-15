@@ -37,9 +37,10 @@ def test_shared_parameter_dependencies(group_data, update):
     assert nodes["kappa"].prior.args["sigma"] is nodes["sigma"]
 
     graph = model.backend.model
+    assert "scale -> Intercept" in model.graph().source
     assert graph["sigma"] in ancestors([graph["kappa"]])
     assert graph["kappa"] in ancestors([graph["scale"]])
-    for name in ("x", "Intercept_centered"):
+    for name in ("x", "Intercept"):
         assert graph["scale"] in ancestors([graph[name]])
 
 
@@ -330,3 +331,24 @@ def test_invalid_mixed_block(group_data, prior, message):
         model.set_priors({block: prior, "tau": bmb.Prior("HalfNormal", sigma=1)})
 
     assert model.parameter_graph is original
+
+
+@pytest.mark.parametrize(
+    ("distribution", "kwargs", "ranks"),
+    [
+        ("Normal", {"sigma": 1}, [0, 0]),
+        ("MvNormal", {"cov": np.eye(2)}, [1, 1]),
+    ],
+)
+def test_centered_intercept_parameter_ranks(group_data, distribution, kwargs, ranks):
+    """A shared vector of means is a batch for Normal and a support axis for MvNormal."""
+    priors = {
+        "Intercept": bmb.Prior(distribution, mu=bmb.Param("location"), **kwargs),
+        "location": bmb.Prior("Normal", mu=np.zeros(2), sigma=1),
+    }
+    model = bmb.Model("c ~ x", group_data, family="categorical", priors=priors)
+
+    model.build()
+
+    intercept = model.backend.model["Intercept"]
+    assert list(intercept.owner.op.ndims_params) == ranks

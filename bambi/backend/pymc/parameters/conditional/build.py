@@ -12,11 +12,10 @@ from bambi.backend.pymc.terms import (
     build_group_specific_term_dot,
     build_group_specific_term_idx,
     build_hsgp_term,
-    build_intercept_term,
     build_smooth_term,
 )
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
-from bambi.backend.pymc.terms.common import build_common_blocks
+from bambi.backend.pymc.terms.common import build_coefficient, build_common_blocks
 from bambi.backend.pymc.terms.info import CommonTermInfo, GroupSpecificTermInfo
 from bambi.backend.pymc.transform import transforms_registry
 from bambi.backend.pymc.utils import INVERSE_LINKS
@@ -113,12 +112,10 @@ def build_additive_predictor(
     """Build the sum of formula terms before applying a parameter's inverse link."""
     parameter = parameter_info.parameter
     value = 0
-    center_predictors = parameter.intercept_term and parameter.center_predictors
 
     if parameter_info.common_terms or parameter.intercept_term:
         value += _build_common_and_intercept(
             parameter_info=parameter_info,
-            center=center_predictors,
             param_spec=param_spec,
             model=model,
         )
@@ -177,7 +174,6 @@ def _build_offset_terms(offset_terms: tuple[CommonTermInfo, ...], model: pm.Mode
 
 def _build_common_and_intercept(
     parameter_info: ConditionalInfo,
-    center: bool,
     param_spec: ParamSpec,
     model: pm.Model,
 ) -> pt.Variable:
@@ -185,17 +181,13 @@ def _build_common_and_intercept(
     intercept_term = parameter_info.parameter.intercept_term
     ndim = 0 if param_spec.coefs_dim is None else 1
     ensure_ndim = _ENSURE_NDIM_MAPPING[ndim]
-    data_mean = None
-    params = None
+    offset = None
     intercept_contribution = 0
     common_contribution = 0
 
     if common_terms:
         data_list = []
         param_list = []
-
-        # To center data without `.eval` on pytensor data.
-        data_np_list = []
 
         # Build the joint random variables before adding the individual terms to the predictor.
         coefficients = build_common_blocks(parameter_info.parameter, param_spec, model)
@@ -205,25 +197,28 @@ def _build_common_and_intercept(
                 term_info, param_spec, model, coefficients.get(term_info.term.label)
             )
             data_list.append(_ensure_2d(data))
-            data_np = np.asarray(term_info.term.data, dtype=pytensor.config.floatX)
-            data_np_list.append(data_np.reshape((len(data_np), -1)))
             param_list.append(ensure_ndim(param))
 
         params = pt.concatenate(param_list, axis=0)  # (p, ) or (p, K)
         data = pt.concatenate(data_list, axis=1)  # (n, p)
 
-        if center:
-            # Keep the training mean fixed for out-of-sample predictions.
-            data_mean = np.concatenate(data_np_list, axis=1).mean(0)
-            data = data - data_mean
+        if parameter_info.parameter.center_predictors:
+            # Keep the training means fixed when predicting with new data.
+            design = np.column_stack([info.term.data for info in common_terms])
+            means = design.astype(pytensor.config.floatX, copy=False).mean(axis=0)
+            offset = pt.dot(means, params)
+            data = data - means
 
         # (n, ) or (n, K)
         common_contribution = pt.dot(data, params)
 
     if intercept_term:
-        intercept_contribution = ensure_ndim(
-            build_intercept_term(intercept_term, data_mean, params, param_spec, model)
-        )
+        coords = coords_for_coefficients(param_spec, model)
+        intercept = build_coefficient(intercept_term, coords, model, offset)
+        # The RV is on the original scale, but the design uses centered columns.
+        if offset is not None:
+            intercept = intercept + offset
+        intercept_contribution = ensure_ndim(intercept)
 
     return intercept_contribution + common_contribution
 

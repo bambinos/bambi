@@ -1,10 +1,12 @@
 import numpy as np
 import pymc as pm
 from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
-from pymc.model.fgraph import fgraph_from_model, model_from_fgraph, model_potential
+from pymc.model.fgraph import fgraph_from_model, model_free_rv, model_from_fgraph, model_potential
 from pymc.testing import assert_equivalent_model
+from pytensor.graph.fg import Output
 from pytensor.graph.rewriting.utils import rewrite_graph
 
+from bambi.backend.pymc.terms.intercept import InterceptShift
 from bambi.backend.pymc.utils import loc_scale_transform
 
 
@@ -25,6 +27,25 @@ def _has_custom_distribution(rv):
 def canonical_model(model):
     graph, variables = fgraph_from_model(model)
     custom_responses = [variables[rv] for rv in model.observed_RVs if _has_custom_distribution(rv)]
+
+    # Compare centered intercepts in the sampling coordinates of the reference model.
+    for rv in model.free_RVs:
+        transform = model.rvs_to_transforms[rv]
+        if not isinstance(transform, InterceptShift):
+            continue
+        node = variables[rv]
+        shifted = node.owner.inputs[0]
+        op = shifted.owner.op
+        inputs = dict(zip(op.inner_inputs, shifted.owner.inputs, strict=True))
+        native, offset = op.fgraph.bind(inputs)[0].owner.inputs
+        centered = model_free_rv(
+            native, native.type(name=rv.name), None, rv.name, *node.owner.op.dims
+        )
+        original = centered - offset
+        for client, index in list(graph.clients[node]):
+            replacement = centered if isinstance(client.op, Output) else original
+            # Binding the inner graph can leave the response axis length symbolic.
+            graph.change_node_input(client, index, replacement, import_missing=True, check=False)
 
     # Normalize parameter graphs before expanding the logp for custom distributions.
     rewrite_graph(graph, include=("canonicalize",))

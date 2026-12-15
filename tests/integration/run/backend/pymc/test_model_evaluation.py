@@ -264,6 +264,20 @@ def test_truncated_response_accepts_negative_constants():
     np.testing.assert_allclose(result.log_likelihood["y"], [[expected]])
 
 
+def test_intercept_log_prior(gaussian_draws):
+    """The intercept prior is evaluated at the training means only when centering."""
+    model, idata = gaussian_draws
+    prior = model.parameters["mu"].intercept_term.prior
+    intercept = idata.posterior["Intercept"]
+    if model.center_predictors:
+        intercept = intercept + model.data["x"].mean() * idata.posterior["x"]
+    expected = stats.norm.logpdf(intercept, prior.args["mu"], prior.args["sigma"])
+
+    result = model.compute_log_prior(idata, inplace=False)
+
+    np.testing.assert_allclose(result.log_prior["Intercept"], expected)
+
+
 def test_compute_log_prior_excludes_deterministics(built_model_draws):
     """Test log-priors include only sampled free variables present in posterior."""
 

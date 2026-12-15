@@ -1214,6 +1214,7 @@ class Model:
             pc_kwargs["figure_kwargs"]["figsize"] = figsize
 
         pc = None
+        var_names = [var_names] if isinstance(var_names, str) else var_names
         prior_dt = self.backend.prior_predictive(
             draws=draws,
             var_names=var_names,
@@ -1560,9 +1561,6 @@ class Model:
 
     def compute_log_prior(self, idata, inplace=True):
         """Compute the model's log-prior at the posterior draws.
-
-        Group-specific priors are evaluated on the coefficient scale for both
-        centered and non-centered parameterizations.
 
         Parameters
         ----------

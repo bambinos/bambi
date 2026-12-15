@@ -276,7 +276,6 @@ class TestAliases:
         # Check all names for completeness. See it uses aliases for mu and sigma coefficients.
         assert set(model.backend.model.named_vars) == {
             "Intercept",
-            "Intercept_centered",
             "continuous1",
             "continuous1_data",
             "location_slope",
@@ -286,7 +285,6 @@ class TestAliases:
             "scale_slope_data",
             "sigma",
             "sigma_Intercept",
-            "sigma_Intercept_centered",
         }
 
     def test_alias_on_nonlinear_coefficient(self, decay_data):
@@ -319,13 +317,17 @@ class TestRepresentations:
             model.graph()
 
     def test_model_graph_contains_model_variables(self, data_crossed):
-        """The rendered graph names the predictor, response parameter, and outcome."""
-        model = bmb.Model("Y ~ 0 + threecats", data_crossed)
+        """The graph shows a single intercept independent of the common slope."""
+        model = bmb.Model("Y ~ threecats", data_crossed)
         model.build()
 
         graph = model.graph()
 
-        assert all(name in graph.source for name in ("threecats", "mu", "Y"))
+        assert all(name in graph.source for name in ("Intercept", "threecats", "mu", "Y"))
+        assert model.backend.model["Intercept"] in model.backend.model.free_RVs
+        assert "threecats -> Intercept" not in graph.source
+        assert "threecats -> Intercept" in pm.model_to_graphviz(model.backend.model).source
+        assert "CustomDist" not in graph.source
 
 
 @pytest.mark.parametrize("hash_seed", ["1", "58"])
@@ -343,7 +345,7 @@ def test_auxiliary_parameter_order_is_independent_of_hash_seed(hash_seed):
         assert model.family.auxiliary_parameters == ["sigma", "nu"]
         assert list(model.parameters) == ["nu", "sigma", "mu"]
         assert [rv.name for rv in model.backend.model.free_RVs] == [
-            "nu", "sigma", "x", "Intercept_centered"
+            "nu", "sigma", "x", "Intercept"
         ]
         """)
     subprocess.run(

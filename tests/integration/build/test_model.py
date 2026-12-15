@@ -940,6 +940,17 @@ class TestFamilies:
 
 
 class TestPotentials:
+    def test_intercept_potential(self):
+        """A potential constrains the intercept on the original predictor scale."""
+        data = pd.DataFrame({"x": [8, 10, 12], "y": [2, 3, 4]})
+        model = bmb.Model("y ~ x", data, potentials=[("Intercept", lambda a: -(a**2))])
+        model.build()
+        graph = model.backend.model
+
+        value = graph["pot_0"].eval({graph["Intercept"]: 3.0})
+
+        assert value == -9
+
     @pytest.mark.parametrize(
         ("potential", "error", "message"),
         [
