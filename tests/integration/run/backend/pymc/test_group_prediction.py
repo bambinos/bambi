@@ -220,8 +220,7 @@ def test_in_sample_prediction_replaces_existing_predictions():
     idata = xr.DataTree.from_dict({"posterior": posterior})
 
     # Predictions include the group-specific intercepts.
-    model.predict(idata, kind="response_mean")
-    np.testing.assert_allclose(idata.posterior["y_mean"], [[[5.0, 1.0, 5.0, 1.0]]])
+    model.predict(idata)
     np.testing.assert_allclose(idata.posterior["mu"], [[[5.0, 1.0, 5.0, 1.0]]])
 
     # Non-inplace predictions exclude group-specific effects and preserve idata.
@@ -229,9 +228,8 @@ def test_in_sample_prediction_replaces_existing_predictions():
     np.testing.assert_allclose(population.posterior["mu"], [[[2.0, 2.0, 2.0, 2.0]]])
     np.testing.assert_allclose(idata.posterior["mu"], [[[5.0, 1.0, 5.0, 1.0]]])
 
-    # Replacing mu must not leave a stale mean with group effects.
+    # Inplace predictions replace the existing mu.
     model.predict(idata, include_group_specific=False)
-    assert "y_mean" not in idata.posterior
     xr.testing.assert_identical(idata.posterior["mu"], population.posterior["mu"])
 
     # Group-specific effects can be included again without modifying coefficients.

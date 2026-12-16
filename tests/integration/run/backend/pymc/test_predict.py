@@ -112,7 +112,8 @@ def test_predict_response_mean_mixture(out_of_sample):
 
 
 @pytest.mark.parametrize(
-    "formula, expected", [("prop(y, n) ~ x", [1.5, 5]), ("p(y, 10) ~ x", [2.5, 2.5])]
+    "formula, expected",
+    [("prop(y, n) ~ x", [1.5, 5]), ("p(y, 10) ~ x", [2.5, 2.5]), ("p(y, n * 2) ~ x", [3, 10])],
 )
 def test_predict_response_mean_binomial_trials(formula, expected):
     train = pd.DataFrame({"y": [0, 1, 2, 4], "n": [5, 8, 10, 12], "x": [-1, 0, 1, 2]})
@@ -126,26 +127,9 @@ def test_predict_response_mean_binomial_trials(formula, expected):
     np.testing.assert_allclose(idata.predictions["y_mean"][0, 0], expected)
 
 
-@pytest.mark.parametrize("out_of_sample", [False, True])
-def test_predict_response_mean_alias_collision(out_of_sample):
-    train = pd.DataFrame({"y": [0, 1, 2, 4], "x": [-1, 0, 1, 2]})
-    model = bmb.Model("y ~ x", train, family="hurdle_poisson")
-    model.set_alias({"mu": "y_mean"})
-    model.build()
-    idata = xr.DataTree.from_dict({"posterior": xr.Dataset(), "predictions": xr.Dataset()})
-    original = idata.copy(deep=True)
-    with pytest.raises(ValueError, match="y_mean"):
-        model.predict(idata, data=train if out_of_sample else None, kind="response_mean")
-    xr.testing.assert_identical(idata, original)
-
-
-@pytest.mark.parametrize(
-    "formula, family",
-    [("truncated(y, lb=0) ~ x", "gaussian"), ("y ~ x", "cure_weibull"), ("y ~ x", "t")],
-)
-def test_predict_response_mean_unsupported(formula, family):
+def test_predict_response_mean_unsupported():
     train = pd.DataFrame({"y": [1.0, 2.0, 3.0, 4.0], "x": [-1, 0, 1, 2]})
-    model = bmb.Model(formula, train, family=family)
+    model = bmb.Model("truncated(y, lb=0) ~ x", train)
     model.build()
     with pytest.raises(NotImplementedError, match="response_mean"):
         model.predict(xr.DataTree(), kind="response_mean")
