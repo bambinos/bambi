@@ -149,29 +149,7 @@ class Family:
         NotImplementedError
             If the conditional moments are not implemented or not defined for the family.
         """
-        params = {}
-        for param in self.likelihood.params:
-            parameter = model.parameters[param]
-            var_name = parameter.label
-            if var_name in posterior:
-                params[param] = posterior[var_name]
-            elif isinstance(getattr(parameter, "prior", None), (int, float)):
-                params[param] = xr.DataArray(float(parameter.prior))
-            else:
-                raise ValueError(
-                    f"The parameter '{var_name}' was not found in the posterior. "
-                    "Use `model.predict(idata, kind='response_params')` first."
-                )
-
-        if model.response_term.is_binomial:
-            trials = model.response_term.data[:, 1]
-            if posterior.sizes.get("__obs__", len(trials)) != len(trials):
-                raise ValueError(
-                    "Binomial R² requires posterior predictions for the original observations."
-                )
-            params["n"] = xr.DataArray(np.asarray(trials, dtype=float), dims="__obs__")
-
-        return self.moments(params)
+        return _conditional_moments(self, model, posterior)
 
     def moments(self, params):  # pylint: disable=unused-argument
         """Compute the conditional mean and variance of the response
@@ -210,3 +188,33 @@ class Family:
 
     def __repr__(self):
         return self.__str__()
+
+
+def _conditional_moments(family, model, posterior, predictions=None, trials=None):
+    """Combine predicted parameters with posterior draws and fixed priors."""
+    params = {}
+    for param in family.likelihood.params:
+        parameter = model.parameters[param]
+        var_name = parameter.label
+        if predictions is not None and var_name in predictions:
+            params[param] = predictions[var_name]
+        elif var_name in posterior:
+            params[param] = posterior[var_name]
+        elif isinstance(getattr(parameter, "prior", None), (int, float)):
+            params[param] = xr.DataArray(float(parameter.prior))
+        else:
+            raise ValueError(
+                f"The parameter '{var_name}' was not found in the posterior. "
+                "Use `model.predict(idata, kind='response_params')` first."
+            )
+
+    if model.response_term.is_binomial and trials is None:
+        trials = model.response_term.data[:, 1]
+        if posterior.sizes.get("__obs__", len(trials)) != len(trials):
+            raise ValueError(
+                "Binomial R² requires posterior predictions for the original observations."
+            )
+    if trials is not None:
+        params["n"] = xr.DataArray(np.asarray(trials, dtype=float), dims="__obs__")
+
+    return family.moments(params)

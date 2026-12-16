@@ -1285,11 +1285,15 @@ class Model:
         idata : DataTree
             The `DataTree` instance returned by `.fit()`.
         kind : str, optional
-            Indicates the type of prediction required. Can be `"response_params"`,
-            `"response"`, `"response_conditional"`, or `"time_and_cause"`.
+            Indicates the type of prediction required.
 
             * `"response_params"` returns draws from the posterior distribution of the
               likelihood parameters.
+            * `"response_mean"` also returns the expected response for each draw and observation
+              as `<response>_mean` in `posterior` in sample or `predictions` out of sample.
+              For zero-inflated Poisson this is `psi * mu`. Binomial means are counts, so new
+              data must supply any trial variables. Requires a non-circular scalar family with
+              implemented moments and a finite mean throughout its parameter space.
             * `"response"` returns draws from the posterior predictive response distribution.
               It is available for every response type and ignores censoring or truncation of the
               observed response. For competing-risks responses, it draws the first-event time.
@@ -1371,13 +1375,14 @@ class Model:
 
         if kind not in (
             "response_params",
+            "response_mean",
             "response",
             "response_conditional",
             "time_and_cause",
         ):
             raise ValueError(
-                "'kind' must be one of 'response_params', 'response', 'response_conditional', "
-                "or 'time_and_cause'"
+                "'kind' must be one of 'response_params', 'response_mean', 'response', "
+                "'response_conditional', or 'time_and_cause'"
             )
 
         if kind == "time_and_cause" and not self.response_term.is_competing_risks:

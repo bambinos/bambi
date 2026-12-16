@@ -36,6 +36,7 @@ from bambi.backend.pymc.parameters.conditional import (
     build_new_sparse_conditional_parameter_data,
     make_conditional_info,
 )
+from bambi.backend.pymc.response_mean import update_response_mean, validate_response_mean
 from bambi.backend.pymc.terms import build_potentials, build_response_term
 from bambi.backend.pymc.terms.response import (
     build_new_response_data,
@@ -341,6 +342,9 @@ class PyMCModel:
         draws=None,
         thin_factor=None,
     ):
+        if kind == "response_mean":
+            validate_response_mean(self.spec, self.model)
+
         if not inplace:
             idata = deepcopy(idata)
 
@@ -502,9 +506,10 @@ class PyMCModel:
         )
         posterior_for_prediction = posterior_for_prediction.assign(deterministics)
 
-        idata["posterior"] = as_dataset(idata["posterior"]).assign(
+        posterior = as_dataset(idata["posterior"]).assign(
             posterior_for_prediction[parameters_names]
         )
+        idata["posterior"] = update_response_mean(self.spec, kind, posterior)
 
         if kind in ("response", "response_conditional", "time_and_cause"):
             prediction_model = pm.model.fgraph.clone_model(model)
@@ -605,7 +610,9 @@ class PyMCModel:
                 predictions=True,
             )
 
-        idata["predictions"] = as_dataset(predictions["predictions"])
+        idata["predictions"] = update_response_mean(
+            self.spec, kind, trace, as_dataset(predictions["predictions"]), new_data
+        )
         if "predictions_constant_data" in predictions:
             idata["predictions_constant_data"] = as_dataset(
                 predictions["predictions_constant_data"]
