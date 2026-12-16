@@ -1285,11 +1285,14 @@ class Model:
         idata : DataTree
             The `DataTree` instance returned by `.fit()`.
         kind : str, optional
-            Indicates the type of prediction required. Can be `"response_params"`,
-            `"response"`, `"response_conditional"`, or `"time_and_cause"`.
+            Indicates the type of prediction required.
 
             * `"response_params"` returns draws from the posterior distribution of the
               likelihood parameters.
+            * `"response_mean"` returns the expected value of the response for each posterior
+              draw and observation. Results are stored as `<response>_mean` in the `posterior`
+              group for in-sample predictions and in the `predictions` group for out-of-sample
+              predictions.
             * `"response"` returns draws from the posterior predictive response distribution.
               It is available for every response type and ignores censoring or truncation of the
               observed response. For competing-risks responses, it draws the first-event time.
@@ -1371,13 +1374,14 @@ class Model:
 
         if kind not in (
             "response_params",
+            "response_mean",
             "response",
             "response_conditional",
             "time_and_cause",
         ):
             raise ValueError(
-                "'kind' must be one of 'response_params', 'response', 'response_conditional', "
-                "or 'time_and_cause'"
+                "'kind' must be one of 'response_params', 'response_mean', 'response', "
+                "'response_conditional', or 'time_and_cause'"
             )
 
         if kind == "time_and_cause" and not self.response_term.is_competing_risks:
@@ -1393,7 +1397,18 @@ class Model:
                 "or competing-risks models."
             )
 
-        return self.backend.predict(
+        if kind == "response_mean" and (
+            self.response_term.is_censored
+            or self.response_term.is_truncated
+            or self.response_term.is_constrained
+            or self.response_term.is_competing_risks
+        ):
+            raise NotImplementedError(
+                "'kind=response_mean' is not available for censored, truncated, constrained, "
+                "or competing-risks responses."
+            )
+
+        result = self.backend.predict(
             idata=idata,
             data=data,
             include_group_specific=include_group_specific,
@@ -1404,6 +1419,29 @@ class Model:
             draws=draws,
             thin_factor=thin,
         )
+
+        if kind == "response_mean":
+            target = idata if inplace else result
+            group = "posterior" if data is None else "predictions"
+            predictions, trials = None, None
+            if data is not None:
+                predictions = as_dataset(target["predictions"])
+                if self.response_term.is_binomial:
+                    trials = self.response_term.call_arguments()["trials"]
+                    trials = trials.eval(data, self.response_term.components[0].env)
+                    trials = np.broadcast_to(trials, len(data))
+            with warnings.catch_warnings():
+                # The warnings are about the variance, which is not used here
+                warnings.simplefilter("ignore", UserWarning)
+                mean, _ = self.family.conditional_moments(
+                    self, as_dataset(target["posterior"]), predictions, trials
+                )
+            mean = mean.transpose("chain", "draw", ...)
+            target[group] = as_dataset(target[group]).assign(
+                {f"{self.response_term.label}_mean": mean}
+            )
+
+        return result
 
     def compute_log_likelihood(self, idata, data=None, inplace=True, progressbar=False):
         """Compute the model's log-likelihood
