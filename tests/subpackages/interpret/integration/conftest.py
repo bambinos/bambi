@@ -35,6 +35,25 @@ def integer_data_fixture(_integer_data_fixture):
 
 
 @pytest.fixture
+def boolean_data_fixture(mock_pymc_sample):
+    """Model with a boolean predictor and the mean fixed at 1 + 2 * x + 1.5 * treated."""
+    data = pd.DataFrame(
+        {
+            "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            "treated": [False, True, False, False, True, False],
+            "y": [1.1, 4.4, 5.1, 7.0, 10.6, 11.0],
+        }
+    )
+    model = bmb.Model("y ~ x + treated", data, center_predictors=False)
+    idata = model.fit(draws=4, chains=2, random_seed=1234)
+    posterior = idata.posterior.to_dataset().copy(deep=True)
+    for name, value in {"Intercept": 1.0, "x": 2.0, "treated": 1.5}.items():
+        posterior[name] = posterior[name] * 0 + value
+    idata["posterior"] = posterior
+    return model, idata
+
+
+@pytest.fixture
 def nonlinear_interpret_fixture(mock_pymc_sample):
     data = pd.DataFrame(
         {
