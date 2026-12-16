@@ -161,18 +161,18 @@ def test_builtin_moments_match_analytic_reference(
 
 
 def test_student_t_moments_handle_infinite_variance():
-    """Test Student-t degrees of freedom at or below two yield infinite variance."""
+    """Test Student-t mean is undefined for nu <= 1 and variance infinite for nu <= 2."""
     params = {
         "mu": xr.DataArray(1.0),
         "sigma": xr.DataArray(2.0),
-        "nu": xr.DataArray([1.5, 2.0, 4.0], dims="draw"),
+        "nu": xr.DataArray([0.5, 1.5, 2.0, 4.0], dims="draw"),
     }
 
     with pytest.warns(UserWarning, match="nu"):
         mean, variance = get_builtin_family("t").moments(params)
 
-    np.testing.assert_allclose(mean, 1.0)
-    assert np.isinf(variance[:2]).all()
+    np.testing.assert_allclose(mean, [np.nan, 1.0, 1.0, 1.0])
+    assert np.isinf(variance[:3]).all()
     np.testing.assert_allclose(variance[-1], 8.0)
 
 
