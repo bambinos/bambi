@@ -13,7 +13,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.offsetbox import DrawingArea
 from pandas import DataFrame
-from pandas.api.types import is_float_dtype, is_integer_dtype
+from pandas.api.types import is_bool_dtype, is_float_dtype, is_integer_dtype
 from seaborn.objects import Plot
 
 
@@ -216,8 +216,12 @@ def _add_main_layer(
     intervals = _get_interval_pairs(data, config.figure.alpha)
 
     match data[config.subplot.main].dtype:
-        # Strip plot if categorical or integer dtype
-        case dtype if isinstance(dtype, pd.CategoricalDtype) or is_integer_dtype(dtype):
+        # Strip plot if categorical, integer or boolean dtype
+        case dtype if (
+            isinstance(dtype, pd.CategoricalDtype)
+            or is_integer_dtype(dtype)
+            or is_bool_dtype(dtype)
+        ):
             plot = plot.add(so.Dot(), so.Dodge(), legend=config.figure.legend)
             plot = reduce(
                 # Repeatedly add a the uncertainty Range to the plot never indexing into
