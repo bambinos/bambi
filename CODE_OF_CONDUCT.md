@@ -35,7 +35,7 @@ If you have experienced or witnessed behavior that violates this
 Code of Conduct, please use the reporting form to
 make a report.
 
-**REPORTING FORM:** [Submit a report](coc-violation.html)
+**REPORTING FORM:** [Submit a report](https://bambinos.github.io/bambi/coc-violation.html)
 
 ## Full Code of Conduct
 
