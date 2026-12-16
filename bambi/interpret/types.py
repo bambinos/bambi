@@ -24,6 +24,9 @@ def _comparison_defaults(series: Series) -> Series:
             mean = series.mean()
             return pd.Series([mean - 0.5, mean + 0.5], name=series.name).astype(dtype)
         case dtype if is_integer_dtype(dtype):
+            # A 0/1 column compares 0 with 1, not two units apart
+            if series.isin([0, 1]).all():
+                return pd.Series([0, 1], name=series.name).astype(dtype)
             mode = series.mode().iloc[0]
             return pd.Series([mode - 1, mode + 1], name=series.name).astype(dtype)
         case _:
