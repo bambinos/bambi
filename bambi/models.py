@@ -14,7 +14,6 @@ import xarray as xr
 from arviz_plots import plot_dist
 from arviz_stats import bayesian_r2, residual_r2
 from formulae.matrices import ResponseMatrix
-from formulae.terms.call import Call
 
 from bambi.backend import PyMCModel
 from bambi.config import config
@@ -502,19 +501,10 @@ class Model:
         """Return observed covariate names from formulas and expressions."""
         terms = self.get_terms()
         covariates = []
+        # Formulae resolves the variable names of common and group-specific terms,
+        # including those nested in calls or operations, e.g. `np.log(x + 1)`
         for term in terms.values():
-            if hasattr(term, "components"):
-                for component in term.components:
-                    # If the component is a function call, look for the variables in its
-                    # arguments, including those nested in other calls or operations,
-                    # e.g. `np.log(x + 1)`
-                    if isinstance(component, Call):
-                        covariates.extend(component.var_names)
-                    else:
-                        # A matrix term contributes its original column names.
-                        covariates.extend(component.var_names)
-            elif hasattr(term, "factor"):
-                covariates.extend(list(term.var_names))
+            covariates.extend(term.var_names)
 
         for parameter in self.parameter_graph.expression_nodes.values():
             covariates.extend(parameter.data_names)
