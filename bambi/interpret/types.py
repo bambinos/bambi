@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from pandas import DataFrame, Series
-from pandas.api.types import is_bool_dtype, is_float_dtype, is_integer_dtype, is_numeric_dtype
+from pandas.api.types import is_float_dtype, is_integer_dtype, is_numeric_dtype
 from xarray import DataTree
 
 from bambi.interpret._typing import DefaultStrategy, ConditionalValues
@@ -20,8 +20,6 @@ def _comparison_defaults(series: Series) -> Series:
         case pd.CategoricalDtype():
             # For default categorical dtypes, return all the unique categories
             return pd.Series(series.cat.categories, name=series.name).astype(series.dtype)
-        case dtype if is_bool_dtype(dtype):
-            return pd.Series([False, True], name=series.name)
         case dtype if is_float_dtype(dtype):
             mean = series.mean()
             return pd.Series([mean - 0.5, mean + 0.5], name=series.name).astype(dtype)
@@ -37,8 +35,6 @@ def _conditional_defaults(series: Series) -> Series:
     match series.dtype:
         case pd.CategoricalDtype():
             return pd.Series(series.cat.categories, name=series.name).astype(series.dtype)
-        case dtype if is_bool_dtype(dtype):
-            return pd.Series([False, True], name=series.name)
         case dtype if is_float_dtype(dtype):
             xs = np.linspace(series.min(), series.max(), num=50)
             return pd.Series(xs, name=series.name).astype(dtype)
@@ -64,13 +60,13 @@ def _slope_defaults(series: Series, eps: float) -> Series:
 
 
 def _default_defaults(series: Series) -> Series:
-    """Generate default values (mode for categorical/integer/boolean, mean for float)."""
+    """Generate default values (mode for categorical/integer, mean for float)."""
     match series.dtype:
         case pd.CategoricalDtype():
             return pd.Series(series.mode().iloc[0], name=series.name)
         case dtype if is_float_dtype(dtype):
             return pd.Series(series.mean(), name=series.name)
-        case dtype if is_integer_dtype(dtype) or is_bool_dtype(dtype):
+        case dtype if is_integer_dtype(dtype):
             return pd.Series(series.mode().iloc[0], name=series.name)
         case _:
             raise TypeError(f"Unsupported dtype for default: {series.dtype}")
