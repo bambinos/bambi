@@ -530,6 +530,20 @@ def predictions(
     ------
     ValueError
         If any prob value is not between 0 and 1.
+
+    Examples
+    --------
+    Use the column name `x` in `conditional` even when `x` appears in several terms.
+    For example, suppose `x` and `z` are numeric columns.
+
+    ```python
+    model = bmb.Model("y ~ bs(x, df=4) + z + x:z", data)
+    idata = model.fit()
+    result = bmb.interpret.predictions(model, idata, conditional="x")
+    ```
+
+    Bambi varies `x` while holding `z` fixed. Each prediction uses the full model,
+    including both the spline and the interaction.
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
