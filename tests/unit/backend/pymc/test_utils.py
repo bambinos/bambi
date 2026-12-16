@@ -374,6 +374,8 @@ def test_competing_risks_distribution(distribution, reference_distribution, para
     [
         (pm.Normal, {"mu": 0.5, "sigma": 0.3}, [-2, -1, 0, 1, 2], [0.5, 1, 3.2, 4.5, 1]),
         (pm.Exponential, {"lam": 2.0}, [1, 1, 4], [1, 2.5, 2.5]),
+        # Bambi passes 'mu' and 'sigma', which are not the first arguments of pm.Gamma
+        (pm.Gamma, {"mu": 2.0, "sigma": 1.0}, [0.5, 1.5, 3.0], [1, 2, 0.5]),
     ],
 )
 def test_weighted_distribution(distribution, parameters, values, weights):
@@ -528,3 +530,33 @@ def test_horseshoe_registers_hierarchy_and_coefficient_dimensions():
     assert model.named_vars_to_dims["beta_lam"] == ("coefficient",)
     assert model.named_vars_to_dims["beta_raw"] == ("coefficient",)
     assert model.named_vars_to_dims["beta"] == ("coefficient",)
+
+
+def test_horseshoe_explicit_global_args_remain_scalar():
+    """Explicit global Horseshoe/RegularizedHorseshoe args keep scalar global scale shapes."""
+    import pandas as pd
+
+    import bambi as bmb
+
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(rng.normal(size=(30, 4)), columns=["y", "x1", "x2", "x3"])
+    term = "c(x1, x2, x3)"
+
+    model_hs = bmb.Model(
+        f"y ~ {term}", data, priors={term: bmb.Prior("Horseshoe", tau_nu=3, lam_nu=1)}
+    )
+    model_hs.build()
+    assert tuple(model_hs.backend.model[f"{term}_tau"].shape.eval()) == ()
+    assert tuple(model_hs.backend.model[f"{term}_lam"].shape.eval()) == (3,)
+
+    model_rhs = bmb.Model(
+        f"y ~ {term}",
+        data,
+        priors={
+            term: bmb.Prior("RegularizedHorseshoe", tau_nu=3, tau_sigma=1, slab_nu=4, slab_scale=2)
+        },
+    )
+    model_rhs.build()
+    assert tuple(model_rhs.backend.model[f"{term}_tau"].shape.eval()) == ()
+    assert tuple(model_rhs.backend.model[f"{term}_c2_raw"].shape.eval()) == ()
+    assert tuple(model_rhs.backend.model[f"{term}_lam"].shape.eval()) == (3,)

@@ -1,12 +1,15 @@
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
+from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
+from bambi.backend.pymc.terms.intercept import build_centered_intercept
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.families.types import ParamSpec
+from bambi.parameters import Marginal
 
 
 def flatten_data(data: pt.Variable, coords: Coords) -> pt.Variable:
@@ -29,7 +32,11 @@ def flatten_param(param: pt.Variable, term_coords: Coords, response_coords: Coor
     return param.reshape((-1,))
 
 
-def shape_prior_arg(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+def shape_prior_arg(
+    value: np.ndarray | pt.Variable, shape: tuple[int, ...]
+) -> np.ndarray | pt.Variable:
+    if isinstance(value, pt.Variable):
+        return pt.broadcast_to(value, shape)
     if value.size == 1:
         # A single numeric value applies to every coefficient, regardless of input rank.
         return np.broadcast_to(value.reshape(()), shape)
@@ -48,8 +55,33 @@ def shape_prior_arg(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
     return np.broadcast_to(value, shape)
 
 
+def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.Variable:
+    """Build the prior for an intercept or a common coefficient outside a block."""
+    param_shape = tuple(len(coord) for coord in coords.values())
+    dist = get_distribution_from_prior(term.prior)
+    op = getattr(dist, "rv_op", None)
+
+    # Only apply shape_prior_arg when all distribution parameters are inherently scalar.
+    # ndims_params gives the number of dimensions each parameter requires before
+    # broadcasting. Normal has [0, 0] (scalar mu and sigma), MvNormal has [1, 2]
+    # (vector mu and matrix cov).
+    scalar_params = isinstance(op, RandomVariable) and not any(op.ndims_params)
+    kwargs = {}
+    for name, value in term.prior.args.items():
+        if isinstance(value, Marginal):
+            value = model[value.label]
+        if scalar_params:
+            value = shape_prior_arg(value, param_shape)
+        kwargs[name] = value
+
+    with model:
+        if offset is not None:
+            return build_centered_intercept(term, dist, kwargs, coords, offset)
+        return dist(term.label, **kwargs, dims=tuple(coords))
+
+
 def build_common_term(
-    term_info, param_spec: ParamSpec, model: pm.Model
+    term_info, param_spec: ParamSpec, model: pm.Model, coefficient=None
 ) -> tuple[pt.Variable, pt.Variable]:
 
     term = term_info.term
@@ -70,16 +102,75 @@ def build_common_term(
     response_coords = coords_for_coefficients(param_spec, model)
 
     param_coords = coords | response_coords
-    param_dims = tuple(param_coords)
-    param_shape = tuple(len(coord) for coord in param_coords.values())
-
-    # Makes sure arguments are of the shape implied by dims and their coords
-    kwargs = {name: shape_prior_arg(value, param_shape) for name, value in term.prior.args.items()}
-    dist = get_distribution_from_prior(term.prior)
-
-    with model:
-        dist(param_name, **kwargs, dims=param_dims)
+    if coefficient is None:
+        coefficient = build_coefficient(term, param_coords, model)
+    else:
+        # Restore the term's own axes after slicing the block coefficients.
+        shape = tuple(len(coord) for coord in param_coords.values())
+        coefficient = pm.Deterministic(
+            param_name, coefficient.reshape(shape), dims=tuple(param_coords), model=model
+        )
 
     data = flatten_data(model[data_name], coords)
-    param = flatten_param(model[param_name], coords, response_coords)
+    param = flatten_param(coefficient, coords, response_coords)
     return data, param
+
+
+def build_common_blocks(parameter, param_spec, model):
+    """Build the joint random variables and extract each term's coefficients."""
+    if not parameter.blocks:
+        return {}
+
+    response = coords_for_coefficients(param_spec, model)
+    coefficients = {}
+
+    for name, joint in parameter.named_blocks.items():
+        # A categorical or matrix term can contribute several design columns.
+        term_columns = {key: parameter.terms[key].term.labels for key in joint.names}
+        columns = [label for group in term_columns.values() for label in group]
+        shape = (len(columns), *(len(values) for values in response.values()))
+
+        dist = get_distribution_from_prior(joint.prior)
+        if not hasattr(dist, "dist"):
+            raise ValueError(f"{name} requires a distribution with a PyMC dist method.")
+
+        kwargs = {
+            key: model[value.label] if isinstance(value, Marginal) else value
+            for key, value in joint.prior.args.items()
+        }
+        rv = dist.dist(**kwargs)
+
+        # Align from the right. For P columns and K logits, (K,) is shared across columns.
+        offset = len(shape) - rv.ndim
+        if offset < 0 or any(
+            size not in (1, shape[i]) for i, size in enumerate(rv.type.shape, start=offset)
+        ):
+            raise ValueError(
+                f"{name} requires a prior broadcastable to {shape}, got {rv.type.shape}."
+            )
+
+        # Register the variable before broadcasting to count its log density only once.
+        axes = [(f"{name}_column", columns), *response.items()]
+        dims = []
+        for i, size in enumerate(rv.type.shape, start=offset):
+            axis, coords = axes[i]
+
+            # Keep singleton axes when a parameter is shared across columns or logits.
+            if size != len(coords):
+                axis, coords = f"{name}_shared_{i}", ["shared"]
+
+            if axis not in model.coords:
+                model.add_coord(axis, coords)
+            dims.append(axis)
+
+        model.register_rv(rv, name, dims=tuple(dims))
+
+        # Split in selection order. The predictor uses the original design order.
+        values = pt.broadcast_to(rv, shape)
+        start = 0
+        for term_name, labels in term_columns.items():
+            stop = start + len(labels)
+            coefficients[parameter.terms[term_name].label] = values[start:stop]
+            start = stop
+
+    return coefficients

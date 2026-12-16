@@ -134,11 +134,11 @@ def get_default_prior(term_type, **kwargs):
         The instance of Prior according to the `term_type`.
     """
     if term_type in ["intercept", "common"]:
-        prior = Prior("Normal", mu=0, sigma=1)
+        prior = Prior("Normal", auto_scale=True, mu=0, sigma=1)
     elif term_type in ["intercept_flat", "common_flat"]:
         prior = Prior("Flat")
     elif term_type == "group_specific":
-        prior = Prior("Normal", mu=0, sigma=Prior("HalfNormal", sigma=1))
+        prior = Prior("Normal", auto_scale=True, mu=0, sigma=Prior("HalfNormal", sigma=1))
     elif term_type == "group_specific_flat":
         prior = Prior("Normal", mu=0, sigma=Prior("HalfFlat"))
     elif term_type == "hsgp":

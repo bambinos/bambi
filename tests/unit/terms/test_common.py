@@ -60,36 +60,6 @@ def test_numeric_term(data_diabetes):
         CommonTerm(constant_design.common.terms["x"], prior=None)
 
 
-def test_intercept_term(common_data):
-    """Test intercept terms retain their design matrix and metadata."""
-    design = design_matrices("1 + x", common_data)
-    prior = Prior("Normal", mu=0, sigma=1)
-    term = CommonTerm(design.common.terms["Intercept"], prior)
-
-    assert term.term is design.common.terms["Intercept"]
-    assert term.prior is prior
-    assert term.prefix is None
-    assert term.alias is None
-    assert term.name == term.label == "Intercept"
-    assert term.kind == "intercept"
-    assert not term.categorical
-    assert term.shape == (6,)
-    assert term.ndim == 1
-    np.testing.assert_array_equal(term.data, np.ones(6))
-    assert term.dist_repr() == "Intercept ~ Normal(mu: 0, sigma: 1)"
-    assert repr(term) == (
-        "CommonTerm(term=Intercept(), prior=Prior('Normal', mu=0.0, sigma=1.0), prefix=None)"
-    )
-    assert str(term) == textwrap.dedent("""
-    CommonTerm(
-        name: Intercept,
-        prior: Normal(mu: 0, sigma: 1),
-        shape: (6,),
-        categorical: False
-    )
-    """).strip("\n")
-
-
 def test_categorical_term(common_data):
     """Test treatment-coded categorical terms expose the expected levels and design."""
     design = design_matrices("c", common_data)

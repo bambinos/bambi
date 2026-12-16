@@ -14,6 +14,7 @@ from arviz_stats import thin
 from pymc.backends.arviz import apply_function_over_dataset, coords_and_dims_for_inferencedata
 from pymc.distributions.continuous import FlatRV, HalfFlatRV
 from pymc.exceptions import ShapeWarning
+from pymc.model_graph import ModelGraph, make_graph
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
 from pymc.model.transform.conditioning import remove_value_transforms
 from xarray import DataTree
@@ -312,7 +313,21 @@ class PyMCModel:
         return model
 
     def graph(self, formatting="plain"):
-        return pm.model_to_graphviz(model=self.model, formatting=formatting)
+        # Display the prior at the predictor means, keeping any hyperparameter edges.
+        hidden = set()
+        for info in self._conditional_info.values():
+            if info.parameter.center_predictors:
+                label = info.parameter.intercept_term.label
+                for term in info.common_terms:
+                    # PyMC escapes colons in Graphviz node names.
+                    hidden.add((label.replace(":", "&"), term.term.label.replace(":", "&")))
+
+        if not hidden:
+            return pm.model_to_graphviz(model=self.model, formatting=formatting)
+
+        graph = ModelGraph(self.model)
+        edges = [edge for edge in graph.edges() if edge not in hidden]
+        return make_graph(self.model.name, graph.get_plates(), edges, formatting=formatting)
 
     def predict(
         self,

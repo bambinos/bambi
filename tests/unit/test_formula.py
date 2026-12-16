@@ -120,3 +120,38 @@ def test_nonlinear_formula_rejects_duplicate_parameter_formulas():
 
     with pytest.raises(ValueError, match="Duplicate parameter formula"):
         bmb.Formula("y ~ a", "sigma ~ z", "sigma ~ 1", nlpars=("a",))
+
+
+def test_matrix_term_columns():
+    """A formula keeps the original column order when the input list changes."""
+    columns = ["b", "a"]
+
+    formula = bmb.Formula("y ~ sensors", terms={"sensors": columns})
+    columns.reverse()
+
+    assert formula.terms == {"sensors": ("b", "a")}
+
+
+def test_matrix_terms_repr():
+    """Only long column selections are abbreviated in the formula representation."""
+    columns = [f"x{i}" for i in range(10)]
+    formula = bmb.Formula("y ~ sensors + weather", terms={"sensors": columns, "weather": ["t"]})
+
+    result = repr(formula)
+
+    assert "'sensors': ('x0', 'x1', 'x2', 'x3', 'x4', ... 5 more)" in result
+    assert "'weather': ('t',)" in result
+
+
+@pytest.mark.parametrize(
+    "terms, message",
+    [
+        (["x"], "must map"),
+        ({"X": "x"}, "ordered collection"),
+        ({"X": {"x", "z"}}, "ordered collection"),
+    ],
+)
+def test_invalid_matrix_terms(terms, message):
+    """Formula rejects selections that cannot be copied as ordered collections."""
+    with pytest.raises(TypeError, match=message):
+        bmb.Formula("y ~ X", terms=terms)

@@ -1,9 +1,18 @@
 from abc import ABC, abstractmethod
+from copy import deepcopy
+from dataclasses import dataclass, field
 import textwrap
 
 from bambi.defaults import get_default_prior
-from bambi.priors.prior import Prior
-from bambi.terms import CommonTerm, GroupSpecificTerm, HSGPTerm, OffsetTerm, SmoothTerm
+from bambi.priors import Block, Param, Prior
+from bambi.terms import (
+    CommonTerm,
+    GroupSpecificTerm,
+    HSGPTerm,
+    InterceptTerm,
+    OffsetTerm,
+    SmoothTerm,
+)
 from bambi.terms.utils import is_hsgp_term, is_smooth_term
 
 
@@ -40,16 +49,44 @@ class Marginal(ABC):
         """Prior used when no explicit prior is supplied."""
 
     def build_priors(self):
-        if isinstance(self.prior, Prior):
-            self.prior.auto_scale = False
-        elif isinstance(self.prior, (int, float)):
+        if isinstance(self.prior, (Prior, int, float)):
+            # If a Prior, the backend knows how to build the r.v.
+            # If a number, the backend knows how to create the constant value.
             return
-        elif self.prior is not None:
+
+        if self.prior is not None:
             raise ValueError(f"'{self.prior}' is not a valid prior.")
-        else:
-            self.prior = self.default_prior
-            if self.prior is None:
-                raise ValueError(f"The parameter '{self.name}' needs a prior.")
+
+        self.prior = self.default_prior
+
+        if self.prior is None:
+            raise ValueError(f"The parameter '{self.name}' needs a prior.")
+
+    @property
+    def prior_references(self):
+        return parameter_references(self.prior)
+
+
+def parameter_references(value):
+    """Return (args, key) pairs for parameter references, including those in nested priors."""
+    references = []
+    if isinstance(value, Prior):
+        value = value.args
+    if isinstance(value, dict):
+        for key, arg in value.items():
+            if isinstance(arg, (Param, Marginal)):
+                references.append((value, key))
+            elif isinstance(arg, (Prior, dict)):
+                references.extend(parameter_references(arg))
+    return references
+
+
+class Hyperparameter(Marginal):
+    """A parameter declared in `priors` and referenced by name."""
+
+    @property
+    def default_prior(self):
+        return None
 
 
 class MarginalParameter(Marginal):
@@ -67,6 +104,15 @@ class MarginalCoefficient(Marginal):
     def default_prior(self):
         kind = "common" if self.spec.auto_scale else "common_flat"
         return get_default_prior(kind)
+
+
+@dataclass
+class ResolvedBlock:
+    """A selection with either a joint coefficient prior or shared hyperparameters."""
+
+    names: tuple[str, ...]
+    prior: Prior | None = None
+    hyperparameters: dict[str, Hyperparameter] = field(default_factory=dict)
 
 
 class Conditional(ABC):
@@ -109,6 +155,7 @@ class Conditional(ABC):
         nonlinear_coefficients=None,
     ):
         self.terms = {}
+        self.blocks = {}
         self.alias = None
         self.name = name
         self.design = design
@@ -123,12 +170,15 @@ class Conditional(ABC):
             )
 
         if self.design is not None and self.design.common:
+            self.add_intercept(priors)
             self.add_common_terms(priors)
             self.add_hsgp_terms(priors)
             self.add_smooth_terms(priors)
 
         if self.design is not None and self.design.group:
             self.add_group_specific_terms(priors)
+
+        self._update_blocks(priors)
 
     @property
     def is_nonlinear(self):
@@ -141,27 +191,41 @@ class Conditional(ABC):
 
     @property
     def center_predictors(self):
-        return self.spec.center_predictors
+        return (
+            self.spec.center_predictors
+            and self.intercept_term is not None
+            and bool(self.common_terms)
+        )
+
+    def add_intercept(self, priors):
+        term = self.design.common.terms.get("Intercept")
+        if term is not None and term.kind == "intercept":
+            prior = priors.get("Intercept")
+            if isinstance(prior, Prior) and any(
+                isinstance(arg, Prior) for arg in prior.args.values()
+            ):
+                raise ValueError(
+                    f"Trying to set hyperprior on '{term.name}'. "
+                    "Can't set a hyperprior on common effects or the intercept."
+                )
+            self.terms[term.name] = InterceptTerm(term, prior, self.prefix)
 
     def add_common_terms(self, priors):
         for name, term in self.design.common.terms.items():
-            if is_hsgp_term(term):
+            if term.kind == "intercept" or is_hsgp_term(term) or is_smooth_term(term):
                 continue
-
-            if is_smooth_term(term):
-                continue
-
-            prior = priors.get(name, priors.get("common", None))
-            if isinstance(prior, Prior):
-                if any(isinstance(x, Prior) for x in prior.args.values()):
-                    raise ValueError(
-                        f"Trying to set hyperprior on '{name}'. "
-                        "Can't set a hyperprior on common effects."
-                    )
 
             if term.kind == "offset":
                 self.terms[name] = OffsetTerm(term, self.prefix)
             else:
+                prior = priors.get(name, priors.get("common"))
+                if isinstance(prior, Prior) and any(
+                    isinstance(arg, Prior) for arg in prior.args.values()
+                ):
+                    raise ValueError(
+                        f"Trying to set hyperprior on '{name}'. "
+                        "Can't set a hyperprior on common effects or the intercept."
+                    )
                 self.terms[name] = CommonTerm(term, prior, self.prefix)
 
     def add_group_specific_terms(self, priors):
@@ -187,13 +251,113 @@ class Conditional(ABC):
             if is_smooth_term(term):
                 prior = priors.get(name, None)
                 term = SmoothTerm(term, prior, self.prefix)
-                if term.has_intercept and "Intercept" in self.design.common.terms:
+                if term.has_intercept and self.intercept_term is not None:
                     raise ValueError("Use center=True for a smooth in a model with an intercept.")
                 self.terms[name] = term
 
-    def build_priors(self):
+    def _update_blocks(self, priors):
+        blocks = self.blocks.copy()
+
+        for block in priors:
+            if not isinstance(block, Block):
+                continue
+
+            names = block.resolve(self.common_terms, self.group_specific_terms)
+
+            # Keep the block's position when only the order of its terms changes.
+            for other, previous in self.blocks.items():
+                if other in priors or set(previous.names) != set(names):
+                    continue
+                blocks = {block if key == other else key: value for key, value in blocks.items()}
+                break
+
+            blocks[block] = ResolvedBlock(names)
+
+        # Validate the full selection before assigning any priors.
+        owners = {}
+        for block, selection in blocks.items():
+            for name in selection.names:
+                if name in owners or name in priors:
+                    other = owners.get(name, name)
+                    raise ValueError(f"Overlapping priors for '{name}': {other} and {block}.")
+                owners[name] = block
+
+        for block, selection in blocks.items():
+            if block not in priors:
+                continue
+
+            names = selection.names
+            terms = {name: self.terms[name] for name in names}
+            prior = priors[block]
+
+            if isinstance(prior, Prior):
+                if any(isinstance(term, GroupSpecificTerm) for term in terms.values()):
+                    raise ValueError("A joint coefficient prior only supports common terms.")
+
+                # PyMC derives each coefficient from the joint variable.
+                for term in terms.values():
+                    term.prior = None
+                selection.prior = prior
+                continue
+
+            if not callable(prior):
+                raise ValueError(f"Expected a Prior or callable for {block}.")
+
+            # Resolving Param references modifies the priors returned by the callable.
+            expanded = deepcopy(prior(terms))
+            if not isinstance(expanded, dict) or not all(
+                isinstance(key, str) and isinstance(value, Prior) for key, value in expanded.items()
+            ):
+                raise ValueError(f"Expected a dictionary of priors for {block}.")
+
+            missing = set(names) - expanded.keys()
+            if missing:
+                raise ValueError(f"Missing priors for {sorted(missing)} in {block}.")
+
+            # Once each term has its prior, the remaining entries define hyperparameters.
+            for name in names:
+                self.terms[name].prior = expanded.pop(name)
+
+            selection.hyperparameters = {
+                name: Hyperparameter(name, value, self.spec) for name, value in expanded.items()
+            }
+
+        self.blocks = blocks
+
+    @property
+    def named_blocks(self):
+        """Joint coefficient priors keyed by their sampling names."""
+        blocks = {}
+
+        # Use the current aliases when building the model or its summary.
+        for joint in self.blocks.values():
+            if joint.prior is None:
+                continue
+
+            labels = ", ".join(self.terms[key].label for key in joint.names)
+            blocks[f"({labels})"] = joint
+
+        return blocks
+
+    @property
+    def blocked_terms(self):
+        return {name for block in self.blocks.values() for name in block.names}
+
+    @property
+    def prior_references(self):
+        references = []
         for term in self.terms.values():
-            if isinstance(term, OffsetTerm):
+            references.extend(parameter_references(term.prior))
+
+        for joint in self.blocks.values():
+            references.extend(parameter_references(joint.prior))
+
+        return references
+
+    def build_priors(self):
+        blocked = self.blocked_terms
+        for name, term in self.terms.items():
+            if name in blocked or isinstance(term, OffsetTerm):
                 continue
 
             if isinstance(term, SmoothTerm):
@@ -201,24 +365,16 @@ class Conditional(ABC):
                     term.prior = get_default_prior(
                         "smooth", term=term, auto_scale=self.spec.auto_scale
                     )
-                else:
-                    for prior in term.prior.values():
-                        if isinstance(prior, Prior):
-                            prior.auto_scale = False
                 continue
 
             if isinstance(term, HSGPTerm):
                 if term.prior is None:
                     term.prior = get_default_prior("hsgp", cov_func=term.cov)
-                else:
-                    for prior in term.prior.values():
-                        if isinstance(prior, Prior):
-                            prior.auto_scale = False
                 continue
 
             if isinstance(term, GroupSpecificTerm):
                 kind = "group_specific"
-            elif isinstance(term, CommonTerm) and term.kind == "intercept":
+            elif isinstance(term, InterceptTerm):
                 kind = "intercept"
             else:
                 kind = "common"
@@ -226,41 +382,39 @@ class Conditional(ABC):
             if term.prior is None:
                 kind += "" if self.spec.auto_scale else "_flat"
                 term.prior = get_default_prior(kind)
-            elif isinstance(term.prior, Prior):
-                term.prior.auto_scale = False
-            else:
+            elif not isinstance(term.prior, Prior):
                 raise ValueError("'prior' must be instance of Prior or `None`.")
 
     def update_priors(self, priors):
+        self._update_blocks(priors)
+        blocked = self.blocked_terms
+        common_terms = self.common_terms
         common = priors.get("common")
         group_specific = priors.get("group_specific")
 
         for name, term in self.terms.items():
+            if name in blocked:
+                continue
             if name in priors:
                 term.prior = priors[name]
             elif isinstance(term, GroupSpecificTerm):
                 if group_specific is not None:
                     term.prior = group_specific
-            elif isinstance(term, CommonTerm) and term.kind != "offset":
+            elif name in common_terms:
                 if common is not None:
                     term.prior = common
 
     @property
     def intercept_term(self):
-        for term in self.terms.values():
-            if isinstance(term, CommonTerm) and term.kind == "intercept":
-                return term
-        return None
+        term = self.terms.get("Intercept")
+        return term if isinstance(term, InterceptTerm) else None
 
     @property
     def common_terms(self):
         return {
             name: term
             for name, term in self.terms.items()
-            if isinstance(term, CommonTerm)
-            and not isinstance(term, OffsetTerm)
-            and not isinstance(term, SmoothTerm)
-            and term.kind != "intercept"
+            if isinstance(term, CommonTerm) and not isinstance(term, OffsetTerm)
         }
 
     @property

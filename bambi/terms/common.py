@@ -17,11 +17,7 @@ class CommonTerm(BaseTerm):
         if self.categorical and len(self.levels) == 1 and (self.data == self.data[0]).all():
             raise ValueError(f"The term '{self.name}' has only 1 category!")
 
-        if (
-            not self.categorical
-            and self.kind not in ("intercept", "offset")
-            and np.all(self.data == self.data[0])
-        ):
+        if not self.categorical and self.kind != "offset" and np.all(self.data == self.data[0]):
             raise ValueError(f"The term '{self.name}' is constant!")
 
     @property
@@ -30,8 +26,13 @@ class CommonTerm(BaseTerm):
 
     @term.setter
     def term(self, value):
-        assert isinstance(value, (formulae.terms.terms.Term, formulae.terms.terms.Intercept))
+        assert isinstance(value, formulae.terms.terms.Term)
         self._term = value
+
+    @property
+    def predictor(self):
+        # Unlike group-specific terms, common terms have no group expansion.
+        return self.data
 
     @property
     def name(self):

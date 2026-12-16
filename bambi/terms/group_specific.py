@@ -3,7 +3,7 @@ import textwrap
 import formulae.terms
 
 from bambi.terms.base import BaseTerm, VALID_PRIORS
-from bambi.priors.prior import Prior
+from bambi.priors import Param, Prior
 
 
 class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attributes
@@ -98,7 +98,7 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
         # This does not check which argument has hyperprior (must be dispersion?)
         assert isinstance(value, VALID_PRIORS), f"Prior must be one of {VALID_PRIORS}"
         if isinstance(value, Prior):
-            any_hyperprior = any(isinstance(x, Prior) for x in value.args.values())
+            any_hyperprior = any(isinstance(x, (Param, Prior)) for x in value.args.values())
             if not any_hyperprior:
                 raise ValueError("Prior for group-specific terms must have hyperpriors")
         self._prior = value

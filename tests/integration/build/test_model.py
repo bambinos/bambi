@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 
 import bambi as bmb
-from bambi.terms import CommonTerm, GroupSpecificTerm, ResponseTerm
+from bambi.backend.pymc.terms.group_specific import NONCENTERED_DISTRIBUTIONS
+from bambi.terms import CommonTerm, GroupSpecificTerm, InterceptTerm, ResponseTerm
 
 
 class TestDataAndFormula:
@@ -226,6 +227,9 @@ class TestTerms:
         model = bmb.Model("y ~ x*g + (x|s)", data)
 
         parent_parameter = model.parameters[model.family.likelihood.parent]
+        assert isinstance(parent_parameter.terms["Intercept"], InterceptTerm)
+        assert parent_parameter.intercept_term is parent_parameter.terms["Intercept"]
+        assert set(parent_parameter.common_terms) == {"x", "g", "x:g"}
         assert isinstance(parent_parameter.terms["x"], CommonTerm)
         assert isinstance(parent_parameter.terms["g"], CommonTerm)
         assert isinstance(parent_parameter.terms["x:g"], CommonTerm)
@@ -334,8 +338,6 @@ class TestPriors:
     @pytest.mark.parametrize("component", ["mu", "sigma"])
     def test_set_priors_common_key_matches_model(self, data_random_n100, component):
         """The common prior key targets the same terms at construction and update."""
-        # The "common" key must behave identically at construction and via set_priors -- including
-        # the intercept, which the `common` *argument* deliberately does not touch.
         prior = bmb.Prior("Normal", mu=0, sigma=7.5)
         priors = {"common": prior} if component == "mu" else {"sigma": {"common": prior}}
         formula = bmb.Formula("continuous1 ~ continuous2", "sigma ~ continuous2")
@@ -344,9 +346,32 @@ class TestPriors:
         via_set = bmb.Model(formula, data_random_n100)
         via_set.set_priors(priors=priors)
 
+        assert via_init.parameters[component].intercept_term.prior != prior
+        assert via_init.parameters[component].common_terms["continuous2"].prior == prior
         for name in ("Intercept", "continuous2"):
             expected = via_init.parameters[component].terms[name].prior
             assert via_set.parameters[component].terms[name].prior == expected
+
+    def test_common_prior_preserves_explicit_intercept(self, group_data):
+        """Updating common slopes leaves the intercept prior unchanged."""
+        intercept = bmb.Prior("Normal", mu=3, sigma=2)
+        slope = bmb.Prior("Normal", mu=0, sigma=1)
+        model = bmb.Model("z ~ x", group_data, priors={"Intercept": intercept})
+
+        model.set_priors(common=slope)
+
+        assert model.parameters["mu"].intercept_term.prior == intercept
+        assert model.parameters["mu"].common_terms["x"].prior == slope
+
+    def test_common_prior_includes_full_rank_factor(self, group_data):
+        """A full-rank factor remains a common term when the formula omits the intercept."""
+        prior = bmb.Prior("Normal", mu=0, sigma=2)
+        model = bmb.Model("z ~ 0 + g + x", group_data, priors={"common": prior})
+
+        mu = model.parameters["mu"]
+        assert mu.intercept_term is None
+        assert mu.common_terms["g"].prior == prior
+        assert mu.common_terms["x"].prior == prior
 
     def test_set_priors_dict_wins_over_arguments(self, data_random_n100):
         """A keyed prior takes precedence over the common argument."""
@@ -356,7 +381,6 @@ class TestPriors:
         argued = bmb.Prior("Normal", mu=0, sigma=1.5)
         model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
         model.set_priors(priors={"common": keyed}, common=argued)
-        keyed.auto_scale = False
         assert model.parameters["mu"].terms["continuous2"].prior == keyed
 
     def test_set_priors_applies_bare_terms_with_several_components(self, data_random_n100):
@@ -367,7 +391,6 @@ class TestPriors:
         formula = bmb.Formula("continuous1 ~ continuous2", "sigma ~ continuous2")
         model = bmb.Model(formula, data_random_n100)
         model.set_priors(priors={"continuous2": prior})
-        prior.auto_scale = False
         assert model.parameters["mu"].terms["continuous2"].prior == prior
 
     @pytest.mark.parametrize("update", [False, True], ids=["construction", "set_priors"])
@@ -501,7 +524,6 @@ class TestPriors:
             data_random_n100,
             priors={"group_specific": gs_prior},
         )
-        gs_prior.auto_scale = False
         assert model.parameters["mu"].terms["1|binary_cat"].prior == gs_prior
 
     def test_marginal_coefficient_rejects_term_prior_dictionary(self, decay_data):
@@ -545,11 +567,11 @@ class TestNoncentered:
                 noncentered={"vv": True},
             )
 
-    def test_non_normal_prior_with_noncentered_true_raises(self, data_random_n100):
-        """Noncentered group effects require a normal prior."""
+    def test_unsupported_noncentered_prior_raises(self, data_random_n100):
+        """The error lists supported priors and explains how to use the centered parametrization."""
         prior = bmb.Prior(
-            "StudentT",
-            nu=4,
+            "SkewNormal",
+            alpha=2,
             mu=0,
             sigma=bmb.Prior("HalfNormal", sigma=1),
             noncentered=True,
@@ -559,11 +581,11 @@ class TestNoncentered:
             data_random_n100,
             priors={"continuous2|binary_cat": prior},
         )
-        with pytest.raises(
-            NotImplementedError,
-            match=r"non-centered parametrization is only supported for Normal priors, got StudentT",
-        ):
+
+        with pytest.raises(NotImplementedError, match=r"SkewNormal.*noncentered=False") as exc:
             model.build()
+
+        assert ", ".join(NONCENTERED_DISTRIBUTIONS) in str(exc.value)
 
 
 class TestAliases:
@@ -637,12 +659,12 @@ class TestRepresentations:
         Parameters:
             mu (link: identity)
                 Common-level effects
-                    Intercept ~ Normal(mu: 0, sigma: 5)
+                    Intercept ~ Normal(mu: 0, sigma: 5) (with centered predictors)
                     x ~ Normal(mu: 0, sigma: 1)
 
             sigma (link: log)
                 Common-level effects
-                    sigma_Intercept ~ Normal(mu: 0, sigma: 1)
+                    sigma_Intercept ~ Normal(mu: 0, sigma: 1) (with centered predictors)
                     sigma_z ~ Normal(mu: 0, sigma: 1)
 
             nu ~ Gamma(alpha: 2, beta: 0.1)
@@ -656,6 +678,7 @@ class TestRepresentations:
         model = bmb.Model(
             bmb.Formula("y ~ a + b * x", "a ~ 1 + z", nlpars=("a", "b")),
             data,
+            center_predictors=False,
             priors={
                 "sigma": bmb.Prior("HalfNormal", sigma=1),
                 "b": bmb.Prior("Normal", mu=1, sigma=2),
@@ -735,7 +758,7 @@ class TestRepresentations:
         Parameters:
             location (link: identity)
                 Common-level effects
-                    Intercept ~ Normal(mu: 0, sigma: 2)
+                    Intercept ~ Normal(mu: 0, sigma: 2) (with centered predictors)
                     slope ~ Normal(mu: 0, sigma: 1)
                     treatment ~ Normal(mu: 0, sigma: 1)
                     x:treatment ~ Normal(mu: 0, sigma: 1)
@@ -775,7 +798,10 @@ class TestRepresentations:
             nlpars=("amplitude", "noise", "rate"),
         )
         priors = {
-            "mu": {"common": bmb.Prior("Normal", mu=0, sigma=1)},
+            "mu": {
+                "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+                "common": bmb.Prior("Normal", mu=0, sigma=1),
+            },
             "amplitude": bmb.Prior("HalfNormal", sigma=2),
             "noise": bmb.Prior("HalfNormal", sigma=0.5),
             "rate": {
@@ -800,7 +826,7 @@ class TestRepresentations:
                 Expression: + (amplitude * exp(-rate * x))
 
                 Common-level effects
-                    Intercept ~ Normal(mu: 0, sigma: 1)
+                    Intercept ~ Normal(mu: 0, sigma: 1) (with centered predictors)
                     z ~ Normal(mu: 0, sigma: 1)
 
             sigma (link: log)
@@ -809,7 +835,7 @@ class TestRepresentations:
         Nonlinear:
             rate
                 Common-level effects
-                    rate_Intercept ~ Normal(mu: 0.5, sigma: 0.5)
+                    rate_Intercept ~ Normal(mu: 0.5, sigma: 0.5) (with centered predictors)
                     rate_z ~ Normal(mu: 0, sigma: 0.5)
 
                 Group-level effects
@@ -915,6 +941,17 @@ class TestFamilies:
 
 
 class TestPotentials:
+    def test_intercept_potential(self):
+        """A potential constrains the intercept on the original predictor scale."""
+        data = pd.DataFrame({"x": [8, 10, 12], "y": [2, 3, 4]})
+        model = bmb.Model("y ~ x", data, potentials=[("Intercept", lambda a: -(a**2))])
+        model.build()
+        graph = model.backend.model
+
+        value = graph["pot_0"].eval({graph["Intercept"]: 3.0})
+
+        assert value == -9
+
     @pytest.mark.parametrize(
         ("potential", "error", "message"),
         [

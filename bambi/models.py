@@ -23,6 +23,7 @@ from bambi.parameters import (
     Conditional,
     ConditionalCoefficient,
     ConditionalParameter,
+    Hyperparameter,
     Marginal,
     MarginalCoefficient,
     MarginalParameter,
@@ -46,6 +47,7 @@ from bambi.nonlinear import (
     parameter_dependency_order,
     split_predictor,
 )
+from bambi.priors import Block, Prior
 from bambi.scaling import scale_priors
 from bambi.terms import ResponseTerm
 from bambi.transformations import transformations_namespace
@@ -91,6 +93,8 @@ class Model:
         parameter (e.g. "sigma" when it is modeled with a formula) maps to a nested dictionary of
         the same form; a constant component name maps directly to a `Prior`, a number, or an
         array. If priors are unset, use automatic priors inspired by the R rstanarm library.
+        Use `Block` to specify joint priors or share hyperparameters across terms.
+        Use `Param` to reference a marginal parameter by name in a prior.
         Names that don't match any term or component are reported with a warning; set
         `bmb.config["UNUSED_PRIORS"]` to `"error"` or `"ignore"` to change that.
         Bare term priors can be combined with priors nested under the parent component. If both
@@ -126,9 +130,8 @@ class Model:
         When `True`, rows with any missing values in either the predictors or outcome are
         automatically dropped from the dataset in a listwise manner, optional.
     auto_scale : bool, optional
-        If `True` (default), priors are automatically rescaled to the data
-        (to be weakly informative) any time default priors are used. Note that any priors
-        explicitly set by the user will always take precedence over default priors.
+        If `True` (default), scale eligible default priors using the data. Explicit
+        priors retain their supplied values unless constructed with `auto_scale=True`.
     noncentered : bool or dict[str, bool], optional
         Default parameterization for group-specific terms.
         `True` (default) uses non-centered; `False` uses centered. Can also be a `dict`
@@ -136,11 +139,10 @@ class Model:
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
     center_predictors : bool, optional
-        If `True` (default), and if there is an intercept in the common terms, the data is
-        centered by subtracting the mean. The centering is undone after sampling to provide
-        the actual intercept in all conditional parameters that have an intercept. Note
-        that this changes the interpretation of the prior on the intercept because it refers
-        to the intercept of the centered data.
+        If `True` (default), subtract the training column means from common predictors
+        in formulas with an intercept. The intercept prior then applies at those means.
+        Bambi reports intercepts on the original predictor scale in both prior and
+        posterior samples.
     extra_namespace : dict, optional
         Additional user supplied variables with transformations or data to include in the
         environment where the formula is evaluated. Defaults to `None`.
@@ -182,7 +184,6 @@ class Model:
         # Prevent modification of user-suplied priors.
         priors = {} if priors is None else deepcopy(priors)
 
-        # Obtain design matrices and related objects.
         na_action = "drop" if dropna else "error"
 
         # Handle additional namespaces
@@ -204,6 +205,12 @@ class Model:
         marginal_params = auxiliary_params - set(self.formula.additionals_lhs)
         invalid_lhs = set(self.formula.additionals_lhs) - nonlinear_params - auxiliary_params
         invalid_nlpars = nonlinear_params & (SUPPORTED_FUNCTIONS | {"nl"})
+
+        # Formulae checks for data column conflicts. Bambi also reserves parameter and prior names.
+        reserved = nonlinear_params | likelihood_params | {"common", "group_specific"}
+        conflicts = self.formula.terms.keys() & reserved
+        if conflicts:
+            raise ValueError(f"Conflicting matrix term names: {sorted(conflicts)}.")
 
         if nonlinear_params & data_names:
             raise ValueError(
@@ -317,7 +324,12 @@ class Model:
             response_formula = response_formula + " + 1"
 
         response_design = fm.design_matrices(
-            response_formula, self.data, na_action, 1, additional_namespace
+            response_formula,
+            self.data,
+            na_action,
+            1,
+            additional_namespace,
+            terms=self.formula.terms,
         )
 
         if isinstance(self.family, ORDINAL_FAMILIES):
@@ -344,9 +356,7 @@ class Model:
         for name, parameter_info in parameters_config.items():
             dependencies[name] = tuple(sorted(parameter_info["nonlinear"]["dependencies"]))
 
-        # Ordinal's parent usually depends on auxiliary parameters.
-        # We should device a more general mechanism to specify dependencies between parameters.
-        # In this case, they're family related. In others, they could be prior related.
+        # Ordinal probabilities also depend on the auxiliary parameters.
         if isinstance(self.family, ORDINAL_FAMILIES):
             dependencies[parent_name] = tuple(
                 sorted(set(dependencies[parent_name]) | auxiliary_params)
@@ -382,7 +392,12 @@ class Model:
                 design = response_design
             else:
                 design = fm.design_matrices(
-                    linear_formula, self.data, na_action, 1, additional_namespace
+                    linear_formula,
+                    self.data,
+                    na_action,
+                    1,
+                    additional_namespace,
+                    terms=self.formula.terms,
                 )
 
             parameter_priors = {}
@@ -429,14 +444,10 @@ class Model:
                     },
                 )
 
-        self.parameter_graph = ParameterDependencyGraph(
-            nodes=self.parameters | nonlinear_coefficients,
-            dependencies=dependencies,
-            order=parameter_order,
+        self._formula_dependencies = dependencies
+        self.parameter_graph = self._build_parameter_graph(
+            self.parameters | nonlinear_coefficients, priors
         )
-
-        # Validate prior names, now that every component and its terms are known.
-        self._check_prior_names(priors)
 
         # Validate per-parameter noncentered dict, now that all parameters are known.
         if isinstance(self.noncentered, dict):
@@ -453,34 +464,38 @@ class Model:
 
     @property
     def _quantities(self):
-        """All observational-model parameters and their shared nonlinear coefficients."""
+        """Observational-model parameters, nonlinear coefficients and named hyperparameters."""
         return self.parameter_graph.nodes
 
     @property
     def _marginal_quantities(self):
-        """Parameters and coefficients with direct priors."""
+        """Parameters, nonlinear coefficients and hyperparameters shared across observations."""
         return {
             name: quantity
             for name, quantity in self._quantities.items()
             if isinstance(quantity, Marginal)
         }
 
-    def _quantities_with_terms(self):
-        """Return conditional quantities backed by additive designs."""
+    @property
+    def _conditional_quantities(self):
+        """Parameters and nonlinear coefficients defined by a formula."""
         return {
             name: quantity
             for name, quantity in self._quantities.items()
-            if isinstance(quantity, Conditional) and quantity.design is not None
+            if isinstance(quantity, Conditional)
         }
 
     def get_terms(self):
         """Return formula terms from all conditional quantities."""
         terms = {}
-        for quantity in self._quantities_with_terms().values():
-            if quantity.design.common:
-                terms.update(quantity.design.common.terms)
-            if quantity.design.group:
-                terms.update(quantity.design.group.terms)
+        for quantity in self._conditional_quantities.values():
+            design = quantity.design
+            if design is None:
+                continue
+            if design.common:
+                terms.update(design.common.terms)
+            if design.group:
+                terms.update(design.group.terms)
         return terms
 
     def get_covariates(self):
@@ -496,7 +511,8 @@ class Model:
                     if isinstance(component, Call):
                         covariates.extend(component.var_names)
                     else:
-                        covariates.append(component.name)
+                        # A matrix term contributes its original column names.
+                        covariates.extend(component.var_names)
             elif hasattr(term, "factor"):
                 covariates.extend(list(term.var_names))
 
@@ -680,98 +696,164 @@ class Model:
             reported with a warning; set `bmb.config["UNUSED_PRIORS"]` to `"error"` or
             `"ignore"` to change that.
         common : Prior, int, float or None, optional
-            A prior specification to apply to all common terms included in the model.
+            A prior for the parent parameter's common terms, excluding the intercept.
+            Use `priors={"Intercept": prior}` to set the intercept prior.
         group_specific : Prior, int, float or None, optional
             A prior specification to apply to all group specific terms included in the model.
         """
-        if priors is not None:
-            # Validate before touching any state, so a rejected call leaves the model as it was.
-            self._check_prior_names(priors)
-
-        # Arguments `common` and `group_specific` only affect the parent parameter.
+        priors = deepcopy(priors) if priors is not None else {}
         parent_name = self.family.likelihood.parent
+        parent = self.parameters[parent_name]
+        parent_priors = {}
 
-        parent_parameter = self.parameters[parent_name]
-        if parent_parameter.design is None and (common is not None or group_specific is not None):
+        if common is not None:
+            parent_priors["common"] = deepcopy(common)
+
+        if group_specific is not None:
+            parent_priors["group_specific"] = deepcopy(group_specific)
+
+        if parent.design is None and parent_priors:
             raise ValueError(
                 "Set priors by coefficient name instead of 'common' or 'group_specific'."
             )
-        if common is not None:
-            for term in parent_parameter.common_terms.values():
-                term.prior = common
 
-        if group_specific is not None:
-            for term in parent_parameter.group_specific_terms.values():
-                term.prior = group_specific
+        # Bare names override keyword arguments. Nested parent priors take precedence.
+        nodes = self._quantities.copy()
+        updates = {}
+        for name, prior in priors.items():
+            if name not in nodes:
+                parent_priors[name] = prior
+                continue
+            if isinstance(nodes[name], Conditional) and not isinstance(prior, dict):
+                raise ValueError(f"Priors for conditional parameter '{name}' must be a dictionary.")
+            updates[name] = prior
 
-        if priors is not None:
-            # `normalized_priors` maps component names to their prior specifications:
-            #   - a term-to-prior dict for conditional parameters,
-            #   - a single prior for marginal parameters.
-            # Bare term priors are merged into the parent component, with explicitly nested
-            # parent priors taking precedence.
-            parameters = self._quantities_with_terms() | self._marginal_quantities
-            normalized_priors = {name: priors[name] for name in parameters if name in priors}
-            if parent_parameter.design is not None:
-                parent_priors = {
-                    name: prior for name, prior in priors.items() if name not in parameters
-                }
-                if parent_name in normalized_priors:
-                    parent_priors.update(normalized_priors[parent_name])
-                normalized_priors[parent_name] = parent_priors
+        if parent.design is not None and parent_priors:
+            updates[parent_name] = parent_priors | updates.get(parent_name, {})
 
-            # Make sure mutation of Prior objects within update_priors does not have side effects.
-            normalized_priors = deepcopy(normalized_priors)
+        # Apply updates to copies so the original model stays unchanged until validation passes.
+        for name, prior in updates.items():
+            quantity = copy(nodes[name])
+            if isinstance(quantity, Conditional):
+                quantity.terms = {key: copy(term) for key, term in quantity.terms.items()}
+            quantity.update_priors(prior)
+            nodes[name] = quantity
 
-            for name, component in parameters.items():
-                prior = normalized_priors.get(name)
-                if prior is not None:
-                    component.update_priors(prior)
+        graph = self._build_parameter_graph(nodes, priors)
 
+        # Formulas can share coefficient objects, so keep the original nodes.
+        for name in updates.keys() & graph.nodes.keys():
+            current = self._quantities[name]
+            updated = graph.nodes[name]
+            if isinstance(current, Conditional):
+                current.blocks = updated.blocks
+                current.terms = updated.terms
+            else:
+                current.prior = updated.prior
+            graph.nodes[name] = current
+        self.parameter_graph = graph
         self._build_priors()
         self.built = False
 
+    def _build_parameter_graph(self, quantities, priors):
+        """Combine dependencies from formulas and priors."""
+        # Rebuild from the formulas so unreferenced hyperparameters drop out.
+        nodes = {
+            name: node for name, node in quantities.items() if name in self._formula_dependencies
+        }
+        term_names = {
+            term.name
+            for node in nodes.values()
+            if isinstance(node, Conditional)
+            for term in node.terms.values()
+        }
+        reserved = term_names | {"common", "group_specific", self.response_term.name}
+
+        # Block hyperparameters share the namespace of user-specified parameters.
+        block_parameters = {}
+        reserved_names = reserved | nodes.keys() | priors.keys()
+        for node in nodes.values():
+            if not isinstance(node, Conditional):
+                continue
+
+            for block in node.blocks.values():
+                names = block.hyperparameters.keys()
+                conflicts = names & (reserved_names | block_parameters.keys())
+                if conflicts:
+                    raise ValueError(f"Conflicting block hyperparameters: {sorted(conflicts)}.")
+
+                block_parameters.update(block.hyperparameters)
+
+        dependencies = {}
+        pending = list(self._formula_dependencies)
+        while pending:
+            name = pending.pop()
+            references = {args[key].name for args, key in nodes[name].prior_references}
+            formula_dependencies = self._formula_dependencies.get(name, ())
+            dependencies[name] = tuple(sorted(references.union(formula_dependencies)))
+
+            for ref in sorted(references & nodes.keys()):
+                if not isinstance(nodes[ref], Marginal):
+                    raise ValueError(
+                        f"Parameter '{ref}' must be marginal to be used as a prior argument."
+                    )
+
+            # A named prior can itself reference other hyperparameters.
+            for ref in sorted(references - nodes.keys()):
+                if ref in reserved:
+                    raise ValueError(f"Parameter '{ref}' conflicts with a term or reserved name.")
+                if ref in block_parameters:
+                    nodes[ref] = block_parameters[ref]
+                elif ref in quantities:
+                    nodes[ref] = quantities[ref]
+                elif isinstance(priors.get(ref), Prior):
+                    nodes[ref] = Hyperparameter(ref, priors[ref], self)
+                else:
+                    raise ValueError(f"Unknown parameter '{ref}' in prior for '{name}'.")
+                pending.append(ref)
+
+        order = parameter_dependency_order(dependencies, tuple(nodes))
+        self._check_prior_names(priors | block_parameters, nodes)
+        return ParameterDependencyGraph(nodes, dependencies, order)
+
     def _build_priors(self):
-        """Carry out all operations related to the construction and/or scaling of priors."""
-        # Prepare all priors
-        quantities_with_terms = self._quantities_with_terms()
-        for parameter in quantities_with_terms.values():
-            parameter.build_priors()
-
-        for quantity in self._marginal_quantities.values():
+        nodes = self._quantities
+        for quantity in nodes.values():
             quantity.build_priors()
+            # Replace each Param with its Marginal so priors reflect later alias changes.
+            for args, key in quantity.prior_references:
+                args[key] = nodes[args[key].name]
 
-        # Scale priors if there is at least one term in the model and auto_scale is True
         if self.auto_scale:
             scale_priors(self)
 
-    def _check_prior_names(self, priors):
+    def _check_prior_names(self, priors, nodes):
         """Report names in `priors` that don't match any term or parameter."""
         behavior = config["UNUSED_PRIORS"]
         if behavior == "ignore":
             return
 
-        quantities_with_terms = self._quantities_with_terms()
-        valid = set(self._marginal_quantities) | set(quantities_with_terms)
-        parent_parameter = self.parameters[self.family.likelihood.parent]
+        valid = set(nodes)
+        parent_parameter = nodes[self.family.likelihood.parent]
         if parent_parameter.design is not None:
             valid |= set(parent_parameter.terms) | {"common", "group_specific"}
 
         unused = []
         for name, value in priors.items():
+            if isinstance(name, Block):
+                if parent_parameter.design is None:
+                    raise ValueError(f"No terms for {name} in '{parent_parameter.name}'.")
+                continue
             if name not in valid:
                 unused.append(name)
-            elif name in quantities_with_terms:
-                if not isinstance(value, dict):
-                    raise ValueError(
-                        f"Priors for conditional parameter '{name}' must be a dictionary."
-                    )
-                nested_valid = set(quantities_with_terms[name].terms) | {
-                    "common",
-                    "group_specific",
-                }
+                continue
+            node = nodes.get(name)
+            if isinstance(node, Conditional) and node.design is not None:
+                nested_valid = set(node.terms) | {"common", "group_specific"}
                 for nested_name in set(value) - nested_valid:
-                    unused.append(f"{name}.{nested_name}")
+                    # Block.resolve() validates the selected term names separately.
+                    if not isinstance(nested_name, Block):
+                        unused.append(f"{name}.{nested_name}")
 
         if not unused:
             return
@@ -828,7 +910,7 @@ class Model:
         if not isinstance(self.family, (Multinomial, DirichletMultinomial)):
             return
 
-        response = fm.model_description(self.formula.main).response
+        response = fm.model_description(self.formula.main, terms=self.formula.terms).response
         if response is None or len(response.term.components) != 1:
             return
 
@@ -840,7 +922,10 @@ class Model:
         lhs, separator, rhs = self.formula.main.partition("~")
         lhs = lhs.replace("c", "counts", 1)
         self.formula = Formula(
-            lhs + separator + rhs, *self.formula.additionals, nlpars=self.formula.nlpars
+            lhs + separator + rhs,
+            *self.formula.additionals,
+            nlpars=self.formula.nlpars,
+            terms=self.formula.terms,
         )
         warnings.warn(
             f"Using 'c(...)' as the response for the '{self.family.name}' family is deprecated. "
@@ -850,15 +935,15 @@ class Model:
         )
 
     def set_alias(self, aliases):
-        """Set aliases for the terms and auxiliary parameters in the model
+        """Set aliases for the response, parameters, coefficients and terms.
 
         Parameters
         ----------
         aliases : dict
             Map original names to aliases. For distributional and nonlinear models, use nested
             dictionaries keyed by modeled parameter names. Inside each dictionary, map term names
-            or the parameter's own name to strings. Response and marginal parameter aliases use
-            strings directly, as do marginal coefficients. For example,
+            or the parameter's own name to strings. The response and marginal quantities,
+            including named hyperparameters, take strings directly. For example,
             `{"a": {"a": "baseline", "Intercept": "a0"},
             "mu": {"mu": "mean"}, "y": "response"}` aliases a nonlinear coefficient, its
             intercept, the parent, and the response. Formulas and prior dictionaries continue to
@@ -871,110 +956,92 @@ class Model:
         if not isinstance(aliases, dict):
             raise ValueError(f"'aliases' must be a dictionary, not a {type(aliases)}.")
 
-        # Keep track of any passed aliases that are not used
         missing_names = []
+        marginal_quantities = self._marginal_quantities
+        response_names = (self.response_term.name, self.response_term.full_name)
 
-        # If there is a single conditional parameter (the response)
-        #   * Keys are the names of the terms and the values are their aliases.
-        # If there are multiple conditional parameters
-        #   * Keys are the names of the response parameters
-        #     * If it's a marginal parameter, the value must be a string
-        #     * If it's a conditional parameter, the value must be a dictionary
-        #        * Here, names are term names, and values are their aliases
-        #     * There's unavoidable redundancy in the response name
-        #       "sigma": {"sigma": "alias"}}
-        # pylint: disable=too-many-nested-blocks
+        # A single conditional parameter without nonlinear expressions uses a flat dictionary.
+        # For distributional and nonlinear models:
+        #   * The response and marginal quantities take a string.
+        #   * Conditional quantities take a dictionary of term aliases. Use the quantity's
+        #     own name to alias it, e.g. {"sigma": {"sigma": "scale", "x": "slope"}}.
         if len(self.conditional_parameters) == 1 and not self.parameter_graph.expression_nodes:
             parent_parameter = self.parameters[self.family.likelihood.parent]
             for name, alias in aliases.items():
                 assert isinstance(alias, str)
-
-                # Monitor if this particular alias is used
                 is_used = False
 
-                # If it's the name of the parent parameter
+                # One name can match several targets, e.g. residual and group scales.
                 if name == self.family.likelihood.parent:
                     parent_parameter.alias = alias
                     is_used = True
 
-                if name in self.marginal_parameters:
-                    assert isinstance(alias, str)
-                    self.marginal_parameters[name].alias = alias
+                if name in marginal_quantities:
+                    marginal_quantities[name].alias = alias
                     is_used = True
 
-                # If it's a term name
                 if name in parent_parameter.terms:
                     parent_parameter.terms[name].alias = alias
                     is_used = True
 
-                # Now add aliases for hyperpriors in group specific terms
+                # Apply the same alias to matching hyperpriors across group-specific terms.
                 for term in parent_parameter.group_specific_terms.values():
                     if name in term.prior.args:
                         term.hyperprior_alias = {name: alias}
                         is_used = True
 
-                # If it's the name of the response
-                if name in (self.response_term.name, self.response_term.full_name):
+                if name in response_names:
                     self.response_term.alias = alias
                     is_used = True
 
-                # Add any aliases not used in prior logic to unused alias list
-                if is_used is False:
+                if not is_used:
                     missing_names.append(name)
         else:
-            modeled_parameters = self._quantities
             for parameter_name, parameter_aliases in aliases.items():
-                if parameter_name in self._marginal_quantities:
+                if parameter_name in marginal_quantities or parameter_name in response_names:
                     if not isinstance(parameter_aliases, str):
                         raise TypeError(
                             f"The alias for '{parameter_name}' must be a string, "
                             f"not a {type(parameter_aliases)}."
                         )
-                    self._marginal_quantities[parameter_name].alias = parameter_aliases
-                elif parameter_name in (self.response_term.name, self.response_term.full_name):
-                    if not isinstance(parameter_aliases, str):
-                        raise TypeError(
-                            f"The alias for '{parameter_name}' must be a string, "
-                            f"not a {type(parameter_aliases)}."
-                        )
-                    self.response_term.alias = parameter_aliases
-                else:
-                    if parameter_name not in modeled_parameters:
-                        parameter_names = list(modeled_parameters)
-                        raise ValueError(
-                            f"'{parameter_name}' is not a parameter of the model. "
-                            "Use parameter or coefficient names "
-                            f"({', '.join(parameter_names)}) as keys, and nest term aliases "
-                            "under the corresponding name."
-                        )
-                    if not isinstance(parameter_aliases, dict):
-                        raise TypeError(
-                            f"The aliases for the parameter '{parameter_name}' must be a "
-                            "dictionary that maps term names to aliases, "
-                            f"not a {type(parameter_aliases)}."
-                        )
-                    parameter = modeled_parameters[parameter_name]
-                    for name, alias in parameter_aliases.items():
-                        assert isinstance(alias, str), "Alias must be a string"
-                        is_used = False
+                    target = marginal_quantities.get(parameter_name, self.response_term)
+                    target.alias = parameter_aliases
+                    continue
 
-                        if name in getattr(parameter, "terms", {}):
-                            parameter.terms[name].alias = alias
+                if parameter_name not in self._quantities:
+                    raise ValueError(
+                        f"'{parameter_name}' is not a parameter of the model. "
+                        "Use parameter or coefficient names "
+                        f"({', '.join(self._quantities)}) as keys, and nest term aliases "
+                        "under the corresponding name."
+                    )
+                if not isinstance(parameter_aliases, dict):
+                    raise TypeError(
+                        f"The aliases for the parameter '{parameter_name}' must be a "
+                        "dictionary that maps term names to aliases, "
+                        f"not a {type(parameter_aliases)}."
+                    )
+
+                parameter = self._quantities[parameter_name]
+                for name, alias in parameter_aliases.items():
+                    assert isinstance(alias, str), "Alias must be a string"
+                    is_used = False
+
+                    if name in parameter.terms:
+                        parameter.terms[name].alias = alias
+                        is_used = True
+
+                    if name == parameter.name:
+                        parameter.alias = alias
+                        is_used = True
+
+                    for term in parameter.group_specific_terms.values():
+                        if name in term.prior.args:
+                            term.hyperprior_alias = {name: alias}
                             is_used = True
 
-                        # Useful for non-response conditional parameters
-                        if name == parameter.name:
-                            parameter.alias = alias
-                            is_used = True
-
-                        for term in getattr(parameter, "group_specific_terms", {}).values():
-                            if name in term.prior.args:
-                                term.hyperprior_alias = {name: alias}
-                                is_used = True
-
-                        # Add any aliases not used in prior logic to unused alias list
-                        if is_used is False:
-                            missing_names.append(name)
+                    if not is_used:
+                        missing_names.append(name)
 
         # Report unused aliases
         if missing_names:
@@ -1139,6 +1206,7 @@ class Model:
             pc_kwargs["figure_kwargs"]["figsize"] = figsize
 
         pc = None
+        var_names = [var_names] if isinstance(var_names, str) else var_names
         prior_dt = self.backend.prior_predictive(
             draws=draws,
             var_names=var_names,
@@ -1486,9 +1554,6 @@ class Model:
     def compute_log_prior(self, idata, inplace=True):
         """Compute the model's log-prior at the posterior draws.
 
-        Group-specific priors are evaluated on the coefficient scale for both
-        centered and non-centered parameterizations.
-
         Parameters
         ----------
         idata : DataTree
@@ -1602,18 +1667,16 @@ class Model:
         parameters = {parent_name: self.parameters[parent_name]}
         parameters.update(self.conditional_parameters)
         parameters.update(self.marginal_parameters)
-        nonlinear = {
-            name: quantity
-            for name, quantity in self._quantities.items()
-            if isinstance(quantity, ConditionalCoefficient)
+        hyperparameters = {
+            name: node
+            for name, node in self._quantities.items()
+            if isinstance(node, Hyperparameter)
         }
-        nonlinear.update(
-            (name, quantity)
-            for name, quantity in self._marginal_quantities.items()
-            if isinstance(quantity, MarginalCoefficient)
-        )
-
-        for title, quantities in (("Parameters", parameters), ("Nonlinear", nonlinear)):
+        for title, quantities in (
+            ("Parameters", parameters),
+            ("Nonlinear", self.parameter_graph.nonlinear_coefficients),
+            ("Hyperparameters", hyperparameters),
+        ):
             if not quantities:
                 continue
             conditional_blocks = []
@@ -1764,11 +1827,13 @@ def prepare_data(
 
         linear_formula = parameter["linear"]["formula"]
         if linear_formula is not None:
-            data_vars.update(fm.model_description(linear_formula).var_names)
+            # Include the source columns of matrix terms when aligning complete rows.
+            description = fm.model_description(linear_formula, terms=formula.terms)
+            data_vars.update(description.var_names)
 
     lhs, separator, _ = formula.main.partition("~")
     response_formula = f"{lhs} ~ 1" if separator else formula.main
-    response = fm.model_description(response_formula).response
+    response = fm.model_description(response_formula, terms=formula.terms).response
     if response is None:
         raise ValueError(
             "No outcome variable is set! "
@@ -1796,13 +1861,23 @@ def prepare_data(
 def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
+    joint_priors = parameter.named_blocks
+    blocked = {name for joint in joint_priors.values() for name in joint.names}
     priors_common = [
         term.dist_repr(width=width - 4)
-        for term in parameter.common_terms.values()
-        if term.kind != "offset"
+        for name, term in parameter.common_terms.items()
+        if name not in blocked
     ]
+
+    # Show each joint prior once, under the same name used by PyMC.
+    for name, joint in joint_priors.items():
+        priors_common.append(f"{name} ~ {joint.prior.dist_repr(width=width - 4)}")
+
     if parameter.intercept_term:
-        priors_common.insert(0, parameter.intercept_term.dist_repr(width=width - 4))
+        intercept = parameter.intercept_term.dist_repr(width=width - 4)
+        if parameter.center_predictors:
+            intercept += " (with centered predictors)"
+        priors_common.insert(0, intercept)
 
     # Group-specific effects
     priors_group = [

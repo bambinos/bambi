@@ -61,7 +61,7 @@ def coords_from_common(term):
     if term.kind == "numeric":
         if term.ndim == 1:
             return {}
-        return {f"{term.name}_dim": range(term.shape[1])}
+        return {f"{term.name}_dim": _numeric_coords(term.components[0])}
 
     # Single categoric
     if term.kind == "categoric":
@@ -73,24 +73,7 @@ def coords_from_common(term):
 
     # Interaction
     if term.kind == "interaction":
-        # All numerics, return empty dict
-        if all(el.kind == "numeric" for el in term.components):
-            return {}
-
-        coords = {}
-        for el in term.components:
-            # A numeric that spans multiple columns (e.g., a spline)
-            if el.kind == "numeric" and el.value.ndim == 2 and el.value.shape[1] > 1:
-                coords[f"{el.name}_dim"] = range(el.value.shape[1])
-
-            if el.kind == "categoric":
-                if el.spans_intercept:
-                    name = f"{el.name}_dim"
-                else:
-                    name = f"{el.name}_dim_reduced"
-
-                coords[name] = el.contrast_matrix.labels
-        return coords
+        return _interaction_coords(term.components)
 
     # Otherwise
     return {}
@@ -104,27 +87,16 @@ def coords_from_group_specific(term):
 
     # Expression term
     if expr.kind == "numeric" and expr.data.ndim > 1:
-        # If numeric, it's non empty only when the term spans multiple columns
-        expr_coords = {f"{expr.name}_dim": range(expr.data.shape[1])}
+        expr_coords = {f"{expr.name}_dim": _numeric_coords(expr.components[0])}
     elif expr.kind == "categoric":
-        # Single numeric
+        # Single categoric
         if expr.spans_intercept:
             name = f"{expr.name}_dim"
         else:
             name = f"{expr.name}_dim_reduced"
         expr_coords = {name: expr.levels}
-    elif expr.kind == "interaction" and any(el.kind == "categoric" for el in expr.components):
-        for el in expr.components:
-            # A numeric that spans multiple columns (e.g., a spline)
-            if el.kind == "numeric" and el.value.ndim == 2 and el.value.shape[1] > 1:
-                expr_coords[f"{el.name}_dim"] = range(el.value.shape[1])
-
-            if el.kind == "categoric":
-                if el.spans_intercept:
-                    name = f"{el.name}_dim"
-                else:
-                    name = f"{el.name}_dim_reduced"
-                expr_coords[name] = el.contrast_matrix.labels
+    elif expr.kind == "interaction":
+        expr_coords = _interaction_coords(expr.components)
 
     # Factor term
     # Factor terms are always non-numeric and non-reduced
@@ -172,6 +144,15 @@ def coords_for_cutpoints(parameter_label, response_levels):
     return {f"{parameter_label}_dim": cutpoint_levels}
 
 
+def coords_for_hyperparameter(parameter_label, shape):
+    """Return positional coordinates for the axes of a hyperparameter."""
+    coords = {}
+    for axis, size in enumerate(shape):
+        name = f"{parameter_label}_dim" if axis == 0 else f"{parameter_label}_dim_{axis}"
+        coords[name] = range(size) if size is not None else None
+    return coords
+
+
 def coords_for_coefficients(param_spec, model):
     """Return response coordinates shared by a parameter's coefficient terms."""
     if param_spec.coefs_dim == "response":
@@ -183,3 +164,22 @@ def coords_for_coefficients(param_spec, model):
     if param_spec.coefs_dim == "response_cutpoints_reduced":
         return model.__bambi_attrs__["response_coords_cutpoints_reduced"]
     return {}
+
+
+def _numeric_coords(component):
+    return getattr(component, "columns", range(component.value.shape[1]))
+
+
+def _interaction_coords(components):
+    coords = {}
+    for component in components:
+        if component.kind == "numeric" and component.value.ndim == 2:
+            # A named matrix keeps its column labels even with a single column.
+            if component.value.shape[1] > 1 or hasattr(component, "columns"):
+                coords[f"{component.name}_dim"] = _numeric_coords(component)
+
+        elif component.kind == "categoric":
+            suffix = "dim" if component.spans_intercept else "dim_reduced"
+            coords[f"{component.name}_{suffix}"] = component.contrast_matrix.labels
+
+    return coords

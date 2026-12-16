@@ -20,14 +20,10 @@ def reference_predictor(name, mu, sigma, data, values, slope, *, center):
         data = data[:, None]
         slope = slope[None]
 
-    if not center:
-        intercept = pm.Normal(name, np.float64(mu), np.float64(sigma), shape=())
-        return intercept + pt.dot(data, slope)
-
-    mean = np.atleast_1d(values.mean(axis=0))
-    intercept = pm.Normal(f"{name}_centered", np.float64(mu), np.float64(sigma), shape=())
-    pm.Deterministic(name, intercept - pt.sum(mean * slope))
-    return intercept + pt.dot(data - mean, slope)
+    if center:
+        data = data - np.atleast_1d(values.mean(axis=0))
+    intercept = pm.Normal(name, np.float64(mu), np.float64(sigma), shape=())
+    return intercept + pt.dot(data, slope)
 
 
 class TestExponential(ModelComparison):
