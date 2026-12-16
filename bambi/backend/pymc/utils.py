@@ -275,8 +275,10 @@ def get_dist_args(dist: pm.Distribution) -> list[str]:
     list[str]
         The names of the arguments.
     """
-    # Get all args but the first one which is usually 'cls'
-    return inspect.getfullargspec(dist.dist).args[1:]
+    # Get all args but the first one which is usually 'cls', plus the keyword-only ones
+    # (e.g. 'sigma' in `pm.StudentT` and 'nu' in `pm.ExGaussian`)
+    spec = inspect.getfullargspec(dist.dist)
+    return spec.args[1:] + spec.kwonlyargs
 
 
 def make_cure_distribution(distribution):

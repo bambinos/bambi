@@ -376,6 +376,9 @@ def test_competing_risks_distribution(distribution, reference_distribution, para
         (pm.Exponential, {"lam": 2.0}, [1, 1, 4], [1, 2.5, 2.5]),
         # Bambi passes 'mu' and 'sigma', which are not the first arguments of pm.Gamma
         (pm.Gamma, {"mu": 2.0, "sigma": 1.0}, [0.5, 1.5, 3.0], [1, 2, 0.5]),
+        # 'sigma' in pm.StudentT and 'nu' in pm.ExGaussian are keyword-only arguments
+        (pm.StudentT, {"nu": 4.0, "mu": 0.5, "sigma": 2.0}, [-3, 0.5, 4], [1, 2, 0.5]),
+        (pm.ExGaussian, {"mu": 1.0, "sigma": 0.5, "nu": 2.0}, [0.5, 2.0, 6.0], [1, 2, 0.5]),
     ],
 )
 def test_weighted_distribution(distribution, parameters, values, weights):
