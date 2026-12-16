@@ -1289,11 +1289,10 @@ class Model:
 
             * `"response_params"` returns draws from the posterior distribution of the
               likelihood parameters.
-            * `"response_mean"` also returns the expected response for each draw and observation
-              as `<response>_mean` in `posterior` in sample or `predictions` out of sample.
-              For zero-inflated Poisson this is `psi * mu`. Binomial means are counts, so new
-              data must supply any trial variables. Requires a non-circular scalar family with
-              implemented moments and a finite mean throughout its parameter space.
+            * `"response_mean"` returns the expected value of the response for each posterior
+              draw and observation. Results are stored as `<response>_mean` in the `posterior`
+              group for in-sample predictions and in the `predictions` group for out-of-sample
+              predictions.
             * `"response"` returns draws from the posterior predictive response distribution.
               It is available for every response type and ignores censoring or truncation of the
               observed response. For competing-risks responses, it draws the first-event time.
