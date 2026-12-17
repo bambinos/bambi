@@ -166,6 +166,10 @@
       subtitle: Compare outputs between groups
       href: plot_comparisons.ipynb
       thumbnail: thumbnails/plot_comparisons.png
+    - title: Averaging predictions and comparisons
+      subtitle: Compare cancellation probabilities across plans and regions
+      href: averaging_predictions.ipynb
+      thumbnail: thumbnails/averaging_predictions.png
     - title: Slopes
       subtitle: Determine how the response changes
       href: plot_slopes.ipynb
