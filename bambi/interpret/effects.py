@@ -26,11 +26,14 @@ from bambi.interpret.types import (
 )
 from bambi.interpret.utils import (
     TargetInfo,
-    aggregate,
     create_datatree,
     identity,
     resolve_target,
+    summarize_draws,
 )
+
+# Keep the original import path for callers of `effects.get_summary_stats`.
+from bambi.interpret.utils import get_summary_stats  # pylint: disable=unused-import
 from bambi.interpret.validate import validate_prob
 from bambi.models import Model
 from bambi.utils import as_dataset
@@ -237,96 +240,6 @@ def create_grid(variables: tuple[pd.Series, ...]) -> DataFrame:
     return product.to_frame(index=False)
 
 
-def _compute_bounds(x: DataArray, prob: float, use_hdi: bool) -> DataFrame:
-    """Compute lower/upper bounds for a single probability level.
-
-    Parameters
-    ----------
-    x : DataArray
-        The xarray DataArray containing posterior samples.
-    prob : float
-        Probability for the credible interval.
-    use_hdi : bool
-        Whether to use highest density interval.
-
-    Returns
-    -------
-    DataFrame
-        A DataFrame with lower and upper bound columns.
-    """
-    lower_bound = round((1 - prob) / 2, 4)
-    upper_bound = 1 - lower_bound
-
-    if use_hdi:
-        hdi = az.hdi(x, prob=prob)
-        bounds = (
-            hdi.to_series()
-            .unstack(level="ci_bound")
-            .rename(
-                columns={
-                    "lower": f"lower_{lower_bound * 100}%",
-                    "upper": f"upper_{upper_bound * 100}%",
-                }
-            )
-        )
-    else:
-        bounds = (
-            x.quantile(q=(lower_bound, upper_bound), dim=("chain", "draw"))
-            .to_series()
-            .unstack(level="quantile")
-            .rename(
-                columns={
-                    lower_bound: f"lower_{lower_bound * 100}%",
-                    upper_bound: f"upper_{upper_bound * 100}%",
-                }
-            )
-        )
-
-    return bounds
-
-
-def get_summary_stats(
-    x: DataArray, prob: float | list[float] | None, use_hdi: bool = True
-) -> DataFrame:
-    """Compute summary statistics (mean and uncertainty intervals) of an array.
-
-    Parameters
-    ----------
-    x : DataArray
-        The xarray DataArray containing posterior samples with 'chain' and 'draw' dimensions.
-    prob : float or list[float] or None
-        Probability or list of probabilities for credible intervals (each between 0 and 1).
-        When a list is provided, multiple pairs of lower/upper columns are returned,
-        sorted by interval width (widest first). Pass None to return point estimates only.
-    use_hdi : bool
-        Whether to compute highest density or equal-tailed intervals. Default is True.
-
-    Returns
-    -------
-    DataFrame
-        A DataFrame containing summary statistics with columns:
-        - 'estimate': posterior mean
-        - 'lower_X%' / 'upper_Y%': bounds for each probability level
-    """
-    if prob is None:
-        prob = []
-    elif isinstance(prob, (int, float)):
-        prob = [prob]
-
-    # Sort descending so widest interval columns come first
-    prob = sorted(prob, reverse=True)
-
-    mean = x.mean(dim=("chain", "draw")).to_series().rename("estimate").to_frame()
-
-    bounds_list = [_compute_bounds(x, p, use_hdi) for p in prob]
-    if bounds_list:
-        mean = mean.join(pd.concat(bounds_list, axis=1))
-
-    stats = mean.reset_index().drop("__obs__", axis=1)
-
-    return stats
-
-
 def _average_draws(
     x: DataArray, data: DataFrame, by: str | list[str], link: Link | None = None
 ) -> tuple[DataArray, DataFrame]:
@@ -375,24 +288,6 @@ def _average_draws(
     if link is not None:
         averaged = xr.apply_ufunc(link.inverse_link, averaged)
     return averaged, groups_data
-
-
-def _join_prediction_data(preds_data: DataFrame, stats_data: DataFrame) -> DataFrame:
-    """Attach output statistics to each row in a prediction grid.
-
-    A multivariate response has one row of summary statistics per output level,
-    while the prediction grid has one row per observation.
-    Repeat each grid row for its output levels before joining by position.
-    """
-    n_levels, remainder = divmod(len(stats_data), len(preds_data))
-    if remainder:
-        raise ValueError(
-            "The number of prediction statistics must be a multiple of the prediction grid size."
-        )
-
-    indexes = np.repeat(np.arange(len(preds_data)), n_levels)
-    expanded_data = preds_data.iloc[indexes].reset_index(drop=True)
-    return expanded_data.join(stats_data.reset_index(drop=True))
 
 
 def _predict(
@@ -578,7 +473,9 @@ def predictions(
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw draws).
+        `.draws` (DataTree of original and final draws).
+        `.draws.estimates["estimate"].isel(row=i)` contains the draws summarized in
+        `.summary.iloc[i]`.
         For either moment, `.draws.moments["mean"]` and `.draws.moments["variance"]`
         contain both moments for each prediction row before further calculations.
 
@@ -669,12 +566,8 @@ def predictions(
     y_hat = response_transform(y_hat)
     if average_by is not None and link is None:
         y_hat, preds_data = _average_draws(y_hat, preds_data, average_by)
-    stats_data = get_summary_stats(y_hat, prob, use_hdi)
-    summary_df = aggregate(
-        data=_join_prediction_data(preds_data, stats_data),
-        by=average_by,
-        preserve=_extract_dim_columns(stats_data, []),
-    )
+    summary_df, estimates = summarize_draws(y_hat, preds_data, prob, use_hdi, average_by)
+    idata["estimates"] = estimates.to_dataset(name="estimate")
 
     return Result(summary=summary_df, draws=idata)
 
@@ -864,7 +757,9 @@ def comparisons(
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw draws).
+        `.draws` (DataTree of original and final draws).
+        `.draws.estimates["estimate"].isel(row=i)` contains the draws summarized in
+        `.summary.iloc[i]`.
         For either moment, `.draws.moments["mean"]` and `.draws.moments["variance"]`
         contain both moments for each prediction row before further calculations.
 
@@ -953,18 +848,19 @@ def comparisons(
             summary_data = grouped.size().index.to_frame(index=False)
 
     summaries = []
+    estimates = []
     for pair, draws in compared_draws.items():
         # Transform the comparison before averaging it across rows, if still needed.
         draws = response_transform(draws)
         if average_by is not None and not average_first:
             draws, summary_data = _average_draws(draws, context_data, average_by)
 
-        stats = get_summary_stats(draws, prob, use_hdi)
-        summary = _join_prediction_data(summary_data, stats)
+        summary, pair_draws = summarize_draws(draws, summary_data, prob, use_hdi)
+        estimates.append(pair_draws)
 
         # In grouped summaries, show the pair and response dimensions before the group columns.
         if average_by is not None:
-            for column in reversed(_extract_dim_columns(stats, [])):
+            for column in reversed(_extract_dim_columns(summary, context_columns)):
                 summary.insert(0, column, summary.pop(column))
             summary.insert(0, "value", pair)
         else:
@@ -972,9 +868,13 @@ def comparisons(
         summaries.append(summary)
 
     summary_df = pd.concat(summaries)
-    if average_by is None:
+    estimates = xr.concat(estimates, dim="row")
+    if average_by is None and len(summaries) > 1:
         # Keep each row's comparisons together in the order the pairs were generated.
-        summary_df = summary_df.sort_index(kind="stable")
+        order = summary_df.index.argsort(kind="stable")
+        summary_df = summary_df.iloc[order]
+        estimates = estimates.isel(row=order)
+    compare_idata["estimates"] = estimates.to_dataset(name="estimate")
     summary_df = summary_df.reset_index(drop=True)
 
     # Add summary metadata
@@ -1205,7 +1105,9 @@ def slopes(
     -------
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
-        `.draws` (DataTree of raw draws).
+        `.draws` (DataTree of original and final draws).
+        `.draws.estimates["estimate"].isel(row=i)` contains the draws summarized in
+        `.summary.iloc[i]`.
         For either moment, `.draws.moments["mean"]` and `.draws.moments["variance"]`
         contain both moments for each prediction row before further calculations.
 
@@ -1263,15 +1165,10 @@ def slopes(
     summary_data = preds_data.loc[context_rows, context_columns]
     if average_by is not None:
         scaled_draws, summary_data = _average_draws(scaled_draws, summary_data, average_by)
-    stats = get_summary_stats(scaled_draws, prob, use_hdi)
+    summary_df, estimates = summarize_draws(scaled_draws, summary_data, prob, use_hdi, average_by)
+    compare_idata["estimates"] = estimates.to_dataset(name="estimate")
 
     estimate_type = slope if isinstance(slope, str) else slope.__name__
-
-    summary_df = aggregate(
-        data=_join_prediction_data(summary_data, stats),
-        by=average_by,
-        preserve=_extract_dim_columns(stats, []),
-    )
 
     # Add summary metadata
     summary_df.insert(0, "term", wrt_var.variable.name)

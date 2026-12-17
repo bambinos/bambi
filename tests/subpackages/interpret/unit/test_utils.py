@@ -1,26 +1,23 @@
 import numpy as np
 import pandas as pd
+import xarray as xr
 
-from bambi.interpret.utils import aggregate
+from bambi.interpret.utils import summarize_draws
 
 
-def test_aggregate_statistic_columns():
-    """Aggregate only the estimate and interval bounds within each group."""
-    # Names like "flower" used to match the substring "lower".
-    key = "flower"
-    data = pd.DataFrame(
-        {
-            key: pd.Categorical(["a", "b", "a"]),
-            "estimated_size": [10, 20, 30],
-            "upper_body": [4, 5, 6],
-            "estimate": [2.0, 8.0, 4.0],
-            "lower_2.5%": [1.0, 6.0, 3.0],
-            "upper_97.5%": [3.0, 9.0, 7.0],
-        }
+def test_grouped_response_levels():
+    """Match sorted response levels to groups by position even with repeated index labels."""
+    data = pd.DataFrame({"region": ["north", "south"]}, index=[5, 5])
+    draws = xr.DataArray(
+        np.arange(8).reshape(1, 2, 2, 2),
+        dims=("chain", "draw", "__obs__", "choice_dim"),
+        coords={"__obs__": [10, 20], "choice_dim": ["B", "A"]},
     )
 
-    result = aggregate(data, by=key)
+    summary, estimates = summarize_draws(draws, data, prob=[], use_hdi=True, average_by="region")
 
-    assert list(result) == [key, "estimate", "lower_2.5%", "upper_97.5%"]
-    assert result[key].tolist() == ["a", "b"]
-    np.testing.assert_allclose(result.iloc[:, 1:], [[3, 2, 5], [8, 6, 9]])
+    assert summary.columns.tolist() == ["choice_dim", "region", "estimate"]
+    assert summary.choice_dim.tolist() == ["A", "A", "B", "B"]
+    assert summary.region.tolist() == ["north", "south", "north", "south"]
+    np.testing.assert_array_equal(estimates, [[[1, 3, 0, 2], [5, 7, 4, 6]]])
+    np.testing.assert_array_equal(summary.estimate, [3, 5, 2, 4])
