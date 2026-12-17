@@ -31,7 +31,7 @@ class TestComparisons:
         conditional = {"am": [0, 1], "drat": [3, 4]}
         low = predictions(model, idata, {"hp": [100], **conditional})
         high = predictions(model, idata, {"hp": [150], **conditional})
-        diff = high.draws.predictions["mu"] - low.draws.predictions["mu"]
+        diff = high.draws.moments["mean"] - low.draws.moments["mean"]
 
         result = comparisons(
             model, idata, {"hp": [100, 150]}, conditional, average_by="am", prob=0.9

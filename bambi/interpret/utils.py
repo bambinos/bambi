@@ -20,15 +20,16 @@ class TargetInfo(NamedTuple):
     var_name : str
         Variable name to extract from idata[group]
     group : str
-        `predictions`
-    predict_kind : str
+        `predictions` or `moments`
+    predict_kind : str or None
         `response_params` or `response` — passed to model.predict()
+        `None` for the conditional mean or variance of the response.
     """
 
     response_name: str
     var_name: str
     group: str
-    predict_kind: str
+    predict_kind: str | None
 
 
 def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataTree:
@@ -67,7 +68,7 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
         # Delete the pandas-based observed_data group and add the preds xr.Dataset
         del new_grid_idata["observed_data"]
         new_grid_idata["observed_data"] = xr_df
-        new_grid_idata["data"] = new_grid_idata["observed_data"].ds
+        new_grid_idata["data"] = new_grid_idata["observed_data"].dataset
     elif "prior" in new_grid_idata.children:
         # A prior-only DataTree has no observed response to supply the observation dimension.
         new_grid_idata["data"] = xr_df.rename({"index": "__obs__"})
@@ -80,28 +81,28 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
     coordinate_name = coordinate_name[0]
 
     # Rename index to match coordinate name in other DataTree groups.
-    data_group = new_grid_idata["data"].ds
+    data_group = new_grid_idata["data"].dataset
     if "index" in data_group.dims and coordinate_name != "index":
         new_grid_idata["data"] = data_group.rename({"index": coordinate_name})
         if "observed_data" in new_grid_idata.children:
-            new_grid_idata["observed_data"] = new_grid_idata["data"].ds
+            new_grid_idata["observed_data"] = new_grid_idata["data"].dataset
 
     return new_grid_idata
 
 
 def resolve_target(model: Model, target: str) -> TargetInfo:
     """Resolve the target parameter into the arguments required to pass to the predict
-    method of a Bambi model.
+    or moments method of a Bambi model.
 
     Parameters
     ----------
     model : Model
         The fitted Bambi model.
     target : str
-        Which quantity to extract. `"mean"` for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
-        posterior predictive samples. Pass a distributional component name (e.g.
-        `"sigma"`) for the posterior of that component.
+        Which quantity to extract. `"mean"` or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
 
     Returns
     -------
@@ -110,13 +111,8 @@ def resolve_target(model: Model, target: str) -> TargetInfo:
     """
     response_name = model.response_term.label
     match target:
-        case "mean":
-            return TargetInfo(
-                response_name,
-                model.parameters[model.family.likelihood.parent].label,
-                "predictions",
-                "response_params",
-            )
+        case "mean" | "variance":
+            return TargetInfo(response_name, target, "moments", None)
         case t if t == response_name:
             return TargetInfo(response_name, response_name, "predictions", "response")
         case _:

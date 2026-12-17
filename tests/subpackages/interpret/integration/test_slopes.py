@@ -17,7 +17,7 @@ class TestSlopes:
 
         # Rebuild the slope draws of each grid row from the predictions on the grid
         grid = result.draws["data"].to_dataset().to_dataframe()
-        mu = result.draws.predictions["mu"]
+        mu = result.draws.moments["mean"]
         at_x = np.flatnonzero(grid["hp"] == 150)
         at_x_eps = np.flatnonzero(grid["hp"] != 150)
         dydx = (mu.isel(__obs__=at_x_eps).values - mu.isel(__obs__=at_x).values) / eps

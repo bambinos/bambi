@@ -24,6 +24,7 @@ from bambi.interpret.types import (
     SlopeVariable,
 )
 from bambi.interpret.utils import (
+    TargetInfo,
     aggregate,
     create_datatree,
     identity,
@@ -371,23 +372,47 @@ def _join_prediction_data(preds_data: DataFrame, stats_data: DataFrame) -> DataF
     return expanded_data.join(stats_data.reset_index(drop=True))
 
 
-def _predict(model: Model, idata: DataTree, data: DataFrame, kind: str, group: str) -> DataTree:
+def _predict(
+    model: Model, idata: DataTree, data: DataFrame, target: str, group: str
+) -> tuple[DataTree, TargetInfo]:
     if group not in ("posterior", "prior"):
         raise ValueError("'group' must be either 'posterior' or 'prior'.")
     if group not in idata:
         raise ValueError(f"'idata' does not contain a '{group}' group.")
-    if group == "posterior":
-        return model.predict(idata, data=data, kind=kind, inplace=False)
 
-    # Model.predict reads parameter draws from the posterior group.
+    info = resolve_target(model, target)
     result = idata.copy()
-    result["posterior"] = idata["prior"].dataset
-    model.predict(result, data=data, kind=kind)
-    if "posterior" in idata:
-        result["posterior"] = idata["posterior"]
+    if info.predict_kind == "response_params" and target in model.marginal_parameters:
+        # Marginal parameters have the same value at every prediction row.
+        parameter = model.parameters[target]
+        if isinstance(parameter.prior, (int, float)):
+            draws = xr.DataArray(parameter.prior).expand_dims(
+                chain=idata[group]["chain"], draw=idata[group]["draw"]
+            )
+        else:
+            draws = idata[group][parameter.label]
+        result["predictions"] = draws.expand_dims(__obs__=len(data), axis=2).to_dataset(
+            name=parameter.label
+        )
+        return result, info
+
+    if group == "prior":
+        # Model.predict reads parameter draws from the posterior group.
+        result["posterior"] = idata["prior"].dataset
+
+    if info.group == "moments":
+        mean, variance = model.moments(result, data=data)
+        # A shared variance may be scalar or have only chain and draw dimensions.
+        result["moments"] = xr.Dataset({"mean": mean, "variance": variance.broadcast_like(mean)})
     else:
-        del result["posterior"]
-    return result
+        model.predict(result, data=data, kind=info.predict_kind)
+
+    if group == "prior":
+        if "posterior" in idata:
+            result["posterior"] = idata["posterior"]
+        else:
+            del result["posterior"]
+    return result, info
 
 
 def _build_predictions(
@@ -416,9 +441,10 @@ def _build_predictions(
     conditional : str, list, dict, or None
         Variables to condition on.
     target : str
-        Which quantity to extract. `"mean"` for draws of the parent
-        parameter, the response variable name for predictive samples, or a
-        distributional component name.
+        Which quantity to extract. `"mean"` or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     transforms : dict or None
         Dictionary of transformations.
     group : {"posterior", "prior"}
@@ -430,9 +456,6 @@ def _build_predictions(
         (compare_idata, preds_data, context_columns, var_name, group, response_transform)
     """
     transforms = transforms or {}
-
-    target_info = resolve_target(model, target)
-    response_transform = transforms.get(target_info.response_name, identity)
 
     cond = ConditionalVariables.from_param(model.data, conditional)
     covariates = model.get_covariates().tolist()
@@ -462,8 +485,8 @@ def _build_predictions(
         if trials_name is not None and trials_name not in preds_data:
             preds_data[trials_name] = 1
 
-    preds_idata = _predict(model, idata, preds_data, target_info.predict_kind, group)
-
+    preds_idata, target_info = _predict(model, idata, preds_data, target, group)
+    response_transform = transforms.get(target_info.response_name, identity)
     compare_idata = create_datatree(preds_idata, preds_data)
 
     return (
@@ -500,9 +523,10 @@ def predictions(
         Variables to condition on for predictions.
     average_by : str, list or None
         Variables to average predictions over.
+        For `target="variance"`, this averages the conditional variances within each draw.
     target : str
-        Which quantity to extract. `"mean"` (default) for draws of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
         predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
         draws of that component.
     use_hdi : bool
@@ -524,14 +548,33 @@ def predictions(
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
         `.draws` (DataTree of raw draws).
+        For either moment, `.draws.moments["mean"]` and `.draws.moments["variance"]`
+        contain both moments for each prediction row before further calculations.
 
     Raises
     ------
+    NotImplementedError
+        If the requested moment is unavailable for this response or family.
     ValueError
         If any prob value is not between 0 and 1.
 
+    Notes
+    -----
+    Earlier versions used `"mean"` for the main likelihood parameter.
+    To reproduce those results, pass its name explicitly.
+    For example, use `target="p"` for category probabilities.
+    The names `"mean"` and `"variance"` take precedence over response names.
+    If your response has either name, give it an alias with `Model.set_alias()`
+    to request predictive samples.
+
     Examples
     --------
+    For a lognormal response, `target="mu"` gives the mean of the log response.
+    The default gives the mean on the original scale, which also depends on `sigma`.
+
+    >>> result = bmb.interpret.predictions(model, idata, conditional="x")
+    >>> variance = result.draws.moments["variance"]
+
     Use the column name `x` in `conditional` even when `x` appears in several terms.
     For example, suppose `x` and `z` are numeric columns.
 
@@ -549,9 +592,6 @@ def predictions(
     prob = validate_prob(prob)
 
     transforms = transforms or {}
-
-    target_info = resolve_target(model, target)
-    response_transform = transforms.get(target_info.response_name, identity)
 
     cond = ConditionalVariables.from_param(model.data, conditional)
     covariates = model.get_covariates().tolist()
@@ -572,7 +612,8 @@ def predictions(
         if trials_name is not None and trials_name not in preds_data:
             preds_data[trials_name] = 1
 
-    idata = _predict(model, idata, preds_data, target_info.predict_kind, group)
+    idata, target_info = _predict(model, idata, preds_data, target, group)
+    response_transform = transforms.get(target_info.response_name, identity)
     y_hat = as_dataset(idata[target_info.group])[target_info.var_name]
 
     y_hat = response_transform(y_hat)
@@ -615,9 +656,10 @@ def plot_predictions(
         Variables to condition on for predictions.
     average_by : str, list[str], or None
         Variables to average predictions over.
+        For `target="variance"`, this averages the conditional variances within each draw.
     target : str
-        Which quantity to extract. `"mean"` (default) for draws of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
         predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
         draws of that component.
     use_hdi : bool
@@ -652,6 +694,10 @@ def plot_predictions(
     ------
     ValueError
         If more than 3 conditional variables are provided without averaging.
+
+    Examples
+    --------
+    >>> bmb.interpret.plot_predictions(model, idata, conditional="x", target="variance")
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
@@ -712,7 +758,10 @@ def comparisons(
     average_by : str, list[str], or None
         Variables to average comparisons over.
     target : str
-        The target parameter to compare. Default is "mean".
+        Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
     comparison : Callable[[DataArray, DataArray], DataArray] or str
         Comparison function or string name. Built-in options: "diff" (difference),
         "ratio" (ratio), "lift" (relative difference). Default is "diff".
@@ -736,13 +785,21 @@ def comparisons(
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
         `.draws` (DataTree of raw draws).
+        For either moment, `.draws.moments["mean"]` and `.draws.moments["variance"]`
+        contain both moments for each prediction row before further calculations.
 
     Raises
     ------
+    NotImplementedError
+        If the requested moment is unavailable for this response or family.
     ValueError
         If any prob value is not between 0 and 1.
     TypeError
         If comparison is not a callable or valid string.
+
+    Examples
+    --------
+    >>> bmb.interpret.comparisons(model, idata, contrast={"x": [0, 1]}, target="variance")
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
@@ -839,8 +896,8 @@ def plot_comparisons(
     average_by : str or list or None
         Variables to average comparisons over.
     target : str
-        Which quantity to extract. `"mean"` (default) for draws of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
         predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
         draws of that component.
     comparison : Callable[[DataArray, DataArray], DataArray] or str
@@ -878,6 +935,10 @@ def plot_comparisons(
     ------
     ValueError
         If more than 3 conditional variables are provided without averaging.
+
+    Examples
+    --------
+    >>> bmb.interpret.plot_comparisons(model, idata, "x", "z", target="variance")
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
@@ -953,8 +1014,8 @@ def slopes(
         Default is "dydx". Custom functions should accept (derivative, x, y) DataArrays
         and return a DataArray.
     target : str
-        Which quantity to extract. `"mean"` (default) for draws of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
         predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
         draws of that component.
     use_hdi : bool
@@ -976,13 +1037,21 @@ def slopes(
     Result
         A named tuple with `.summary` (DataFrame of summary statistics) and
         `.draws` (DataTree of raw draws).
+        For either moment, `.draws.moments["mean"]` and `.draws.moments["variance"]`
+        contain both moments for each prediction row before further calculations.
 
     Raises
     ------
+    NotImplementedError
+        If the requested moment is unavailable for this response or family.
     ValueError
         If any prob value is not between 0 and 1.
     TypeError
         If slope is not a callable or valid string.
+
+    Examples
+    --------
+    >>> bmb.interpret.slopes(model, idata, wrt="x", target="variance")
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
@@ -1082,8 +1151,8 @@ def plot_slopes(
         "eyex" (percent/percent), "eydx" (percent/unit), "dyex" (unit/percent).
         Default is "dydx".
     target : str
-        Which quantity to extract. `"mean"` (default) for draws of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
+        Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
         predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
         draws of that component.
     use_hdi : bool
@@ -1118,6 +1187,10 @@ def plot_slopes(
     ------
     ValueError
         If more than 3 conditional variables are provided without averaging.
+
+    Examples
+    --------
+    >>> bmb.interpret.plot_slopes(model, idata, wrt="x", conditional="z", target="variance")
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
