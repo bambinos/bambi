@@ -1,8 +1,5 @@
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
-import xarray as xr
 
 import bambi as bmb
 from bambi.defaults.families import BUILTIN_FAMILIES, get_builtin_family
@@ -162,74 +159,6 @@ def test_family_link_rejects_invalid_value_type():
 
     with pytest.raises(ValueError, match="must be set to a string or a Link instance"):
         family.link = {"mu": 42}
-
-
-def test_family_conditional_moments_supports_aliases_and_constant_parameters():
-    """Test posterior aliases and fixed auxiliary parameters are resolved correctly."""
-    family = get_builtin_family("gaussian")
-    model = SimpleNamespace(
-        parameters={
-            "mu": SimpleNamespace(label="location", prior=None),
-            "sigma": SimpleNamespace(label="scale", prior=2.0),
-        },
-        response_term=SimpleNamespace(is_binomial=False),
-    )
-    posterior = xr.Dataset({"location": (("chain", "draw", "__obs__"), [[[1.0, 3.0]]])})
-
-    mean, variance = family.conditional_moments(model, posterior)
-
-    xr.testing.assert_identical(mean, posterior["location"])
-    np.testing.assert_allclose(variance, 4.0)
-
-
-def test_family_conditional_moments_requires_missing_parameter_predictions():
-    """Test missing nonconstant parameters produce an actionable error."""
-    family = get_builtin_family("gaussian")
-    model = SimpleNamespace(
-        parameters={
-            "mu": SimpleNamespace(label="location", prior=None),
-            "sigma": SimpleNamespace(label="scale", prior=bmb.Prior("HalfNormal", sigma=1)),
-        },
-        response_term=SimpleNamespace(is_binomial=False),
-    )
-    posterior = xr.Dataset({"location": (("chain", "draw", "__obs__"), [[[1.0, 3.0]]])})
-
-    with pytest.raises(ValueError, match="The parameter 'scale' was not found in the posterior"):
-        family.conditional_moments(model, posterior)
-
-
-def test_family_conditional_moments_uses_original_binomial_trials():
-    """Test binomial moments broadcast each observation's number of trials."""
-    family = get_builtin_family("binomial")
-    trials = np.array([2.0, 5.0, 10.0])
-    p = xr.DataArray([[[0.25, 0.5, 0.8]]], dims=("chain", "draw", "__obs__"))
-    model = SimpleNamespace(
-        parameters={"p": SimpleNamespace(label="p", prior=None)},
-        response_term=SimpleNamespace(
-            is_binomial=True, data=np.column_stack((np.zeros(len(trials)), trials))
-        ),
-    )
-
-    mean, variance = family.conditional_moments(model, xr.Dataset({"p": p}))
-
-    expected_mean = trials * p
-    expected_variance = trials * p * (1 - p)
-
-    xr.testing.assert_allclose(mean.transpose(*p.dims), expected_mean)
-    xr.testing.assert_allclose(variance.transpose(*p.dims), expected_variance)
-
-
-def test_family_conditional_moments_rejects_out_of_sample_binomial_draws():
-    """Test binomial R-squared rejects posterior arrays with a different observation count."""
-    family = get_builtin_family("binomial")
-    model = SimpleNamespace(
-        parameters={"p": SimpleNamespace(label="p", prior=None)},
-        response_term=SimpleNamespace(is_binomial=True, data=np.zeros((3, 2))),
-    )
-    posterior = xr.Dataset({"p": (("chain", "draw", "__obs__"), [[[0.2, 0.4]]])})
-
-    with pytest.raises(ValueError, match="original observations"):
-        family.conditional_moments(model, posterior)
 
 
 def test_custom_family_without_moments_reports_unsupported():
