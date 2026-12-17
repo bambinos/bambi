@@ -6,6 +6,21 @@ from bambi.interpret import comparisons, plot_comparisons, predictions
 from tests.subpackages.interpret.integration.helpers import summarize_draws
 
 
+@pytest.mark.parametrize("function", [comparisons, plot_comparisons])
+def test_deprecated_contrast(function, mtcars_fixture):
+    """Accept the former keyword with one warning and require an unambiguous variable."""
+    model, idata = mtcars_fixture
+
+    with pytest.warns(FutureWarning, match="contrast.*wrt") as caught:
+        function(model, idata, contrast="hp", conditional="am")
+    assert len(caught) == 1
+    assert caught[0].filename == __file__
+    with pytest.raises(TypeError, match="both"):
+        function(model, idata, wrt="hp", contrast="hp")
+    with pytest.raises(TypeError, match="required argument 'wrt'"):
+        function(model, idata)
+
+
 class TestComparisons:
 
     def test_categorical_response_multiple_comparison_summary(self, food_choice):
@@ -15,7 +30,7 @@ class TestComparisons:
         result = comparisons(
             model,
             idata,
-            contrast={"length": [30.0, 50.0, 70.0]},
+            wrt={"length": [30.0, 50.0, 70.0]},
             conditional={"sex": ["male", "female"]},
             target="p",
         )
@@ -45,6 +60,39 @@ class TestComparisons:
 
 
 class TestPlotComparisons:
+
+    def test_direction(self, mtcars_fixture):
+        """Show the reference first in the summary and the plot."""
+        model, idata = mtcars_fixture
+        wrt = {"hp": [150, 100]}
+
+        summary = comparisons(model, idata, wrt=wrt, conditional="am").summary
+        figure = plot_comparisons(model, idata, wrt=wrt, conditional="am")
+
+        assert (summary.value == "150_vs_100").all()
+        assert figure.axes[0].get_ylabel() == "diff (150 vs 100)"
+
+    def test_pairs_with_three_covariates(self, mtcars_fixture):
+        """Keep pairs separate when all three plot variables are in use."""
+        model, idata = mtcars_fixture
+
+        figure = plot_comparisons(
+            model, idata, {"hp": [100, 125, 150]}, {"am": [0, 1], "drat": [3, 4], "gear": [3, 4]}
+        )
+
+        assert len(figure.axes) == 6
+
+    def test_pair_labels(self, mtcars_fixture):
+        """Distinguish all pairs in the legend in the requested order."""
+        model, idata = mtcars_fixture
+
+        figure = plot_comparisons(model, idata, {"hp": [150, 100, 125]}, "am")
+
+        assert [text.get_text() for text in figure.legends[0].get_texts()] == [
+            "150 vs 100",
+            "150 vs 125",
+            "100 vs 125",
+        ]
 
     @pytest.mark.parametrize(
         "contrast, conditional",
@@ -146,7 +194,7 @@ class TestPlotComparisons:
         result = plot_comparisons(
             model,
             idata,
-            contrast={"Days": [2, 4]},
+            wrt={"Days": [2, 4]},
             conditional={"Subject": [308, 335, 352, 372]},
         )
         assert isinstance(result, Figure)

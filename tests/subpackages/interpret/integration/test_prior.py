@@ -52,7 +52,7 @@ def test_prior_comparisons_and_slopes(prior_model):
     idata = xr.DataTree.from_dict({"prior": idata.prior.dataset})
     expected = idata.prior["x"].mean().item()
 
-    comparisons = bmb.interpret.comparisons(model, idata, contrast={"x": [0.0, 1.0]}, group="prior")
+    comparisons = bmb.interpret.comparisons(model, idata, wrt={"x": [0.0, 1.0]}, group="prior")
     slopes = bmb.interpret.slopes(model, idata, wrt="x", group="prior")
 
     np.testing.assert_allclose(comparisons.summary.estimate, expected)

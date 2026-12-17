@@ -34,7 +34,7 @@ def test_nonlinear_categorical_interpret(vector_counts):
     assert set(result.y_dim) == {"middle", "first", "last"}
     np.testing.assert_allclose(result.groupby("x").estimate.sum(), 1)
     for function, kwargs in (
-        (comparisons, {"contrast": {"x": [-0.2, 0.3]}}),
+        (comparisons, {"wrt": {"x": [-0.2, 0.3]}}),
         (slopes, {"wrt": "x"}),
     ):
         result = function(model, idata, conditional={"z": [0.1]}, target="p", **kwargs).summary
@@ -73,7 +73,7 @@ def test_nonlinear_count_interpret(family, vector_counts):
     "function, kwargs",
     [
         (predictions, {"conditional": {"x": [0.0, 1.0], "z": [-1.0, 1.0]}}),
-        (comparisons, {"contrast": {"x": [0.0, 1.0]}, "conditional": "z"}),
+        (comparisons, {"wrt": {"x": [0.0, 1.0]}, "conditional": "z"}),
         (slopes, {"wrt": {"x": 1.0}, "conditional": "z", "eps": 1e-6}),
     ],
 )
@@ -134,7 +134,7 @@ def test_predictions_with_proportion_response(mock_pymc_sample):
     "function, kwargs",
     [
         (plot_predictions, {"conditional": "x"}),
-        (plot_comparisons, {"contrast": "x", "conditional": "z"}),
+        (plot_comparisons, {"wrt": "x", "conditional": "z"}),
         (plot_slopes, {"wrt": "x", "conditional": "z"}),
     ],
 )
