@@ -522,7 +522,9 @@ def predictions(
     conditional : str, list[str], dict[str, ConditionalValues], or None
         Variables to condition on for predictions.
     average_by : str, list or None
-        Variables to average predictions over.
+        Pass one or more column names to average predictions by group, or `"all"` to average
+        across all rows. If `conditional` is omitted, Bambi averages predictions over the observed
+        data. Otherwise, it averages predictions over the grid defined by `conditional`.
         For `target="variance"`, this averages the conditional variances within each draw.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
@@ -655,7 +657,9 @@ def plot_predictions(
     conditional : str, list[str], dict[str, ConditionalValues], or None
         Variables to condition on for predictions.
     average_by : str, list[str], or None
-        Variables to average predictions over.
+        Pass one or more column names to average predictions by group, or `"all"` to average
+        across all rows. If `conditional` is omitted, Bambi averages predictions over the observed
+        data. Otherwise, it averages predictions over the grid defined by `conditional`.
         For `target="variance"`, this averages the conditional variances within each draw.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean

@@ -59,6 +59,36 @@ def distributional_fixture(mock_pymc_sample):
 
 class TestPredictions:
 
+    def test_regional_profiles_and_observed_averages(self, mock_pymc_sample):
+        """Distinguish predictions at the overall mean from averages over observed rows."""
+        data = pd.DataFrame(
+            {
+                "region": pd.Categorical(
+                    ["south", "north", "south", "north", "south"],
+                    categories=["south", "north"],
+                    ordered=True,
+                ),
+                "x": [1.0, 8.0, 4.0, 6.0, 1.0],
+                "y": [1.0, 3.0, 2.0, 4.0, 5.0],
+            },
+            index=[10, 6, 10, 10, 6],
+        )
+        model = bmb.Model("y ~ 0 + region + center(x)", data)
+        idata = model.fit(chains=2, draws=10, random_seed=42).copy(deep=True)
+        idata.posterior["region"].values[...] = [10, 30]
+        idata.posterior["center(x)"].values[...] = 1
+
+        rows = predictions(model, idata).summary
+        profiles = predictions(model, idata, conditional="region").summary
+        averages = predictions(model, idata, average_by="region").summary
+
+        pd.testing.assert_series_equal(rows.region, data.region.reset_index(drop=True))
+        np.testing.assert_allclose(rows.estimate, [7, 34, 10, 32, 7])
+        assert profiles.region.tolist() == averages.region.tolist() == ["south", "north"]
+        np.testing.assert_allclose(profiles.x, 4)
+        np.testing.assert_allclose(profiles.estimate, [10, 30])
+        np.testing.assert_allclose(averages.estimate, [8, 33])
+
     def test_binomial_predictions_keep_literal_trials(self, data_beetle, mock_pymc_sample):
         """Keep a literal trial count out of the prediction grid."""
         model = bmb.Model("p(y, 62) ~ x", data_beetle, family="binomial")
