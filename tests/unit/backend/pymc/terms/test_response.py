@@ -77,6 +77,9 @@ def test_build_response_term_logp(make_response, formula, expected):
     [
         ("bernoulli", ["no", "yes", "no"], 0.3, [1, 0, 1]),
         ("categorical", ["a", "c", "b"], [0.2, 0.3, 0.5], [0, 2, 1]),
+        ("bernoulli", [0, 1, 0], 0.3, [1, 0, 1]),
+        ("categorical", [1, 3, 2], [0.2, 0.3, 0.5], [0, 2, 1]),
+        ("categorical", [1.0, 3.0, 2.0], [0.2, 0.3, 0.5], [0, 2, 1]),
     ],
 )
 def test_build_and_update_categorical_response(family_name, labels, probabilities, expected):
@@ -90,6 +93,16 @@ def test_build_and_update_categorical_response(family_name, labels, probabilitie
     np.testing.assert_array_equal(model["y_data"].get_value(), expected)
     result = build_new_response_data(term, data, family, "log_likelihood")
     np.testing.assert_array_equal(result["y_data"], expected)
+    result = build_new_response_data(term, pd.DataFrame(index=range(2)), family, "prediction")
+    np.testing.assert_array_equal(result["y_data"], [0, 0])
+
+
+@pytest.mark.parametrize("family_name", ["cumulative", "sratio"])
+def test_build_new_ordinal_response_data_with_integer_levels(family_name):
+    """A missing ordinal response with integer levels is filled with a valid placeholder."""
+    data = pd.DataFrame({"y": pd.Categorical([1, 3, 2], ordered=True)})
+    term = ResponseTerm(design_matrices("y ~ 1", data).response)
+    family = get_builtin_family(family_name)
     result = build_new_response_data(term, pd.DataFrame(index=range(2)), family, "prediction")
     np.testing.assert_array_equal(result["y_data"], [0, 0])
 

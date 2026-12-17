@@ -729,15 +729,20 @@ def _build_new_generic_data(
     var_names = list(term.term.var_names)
     n = data.shape[0]
 
+    # Formulae validates raw category labels, but `term.levels` holds their string form.
+    reference = term.reference
+    if term.categorical and term.levels is not None:
+        reference = term.components[0].levels[term.levels.index(reference)]
+
     if purpose == "prediction":
         data_dict = {
             name: (
                 data[name].to_numpy()
                 if name in data.columns
                 # Formulae validates raw category labels before Bambi derives PyMC category indexes.
-                # Use a fitted level to evaluate a missing categorical response.
+                # Use a fitted level, in its raw form, to evaluate a missing categorical response.
                 else (
-                    np.full(n, term.reference)
+                    np.full(n, reference)
                     if term.categorical
                     else np.zeros(n, dtype=term.data.dtype)
                 )
