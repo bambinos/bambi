@@ -158,6 +158,10 @@
       subtitle: Compute and plot predictions on new data
       href: plot_predictions.ipynb
       thumbnail: thumbnails/plot_predictions.png
+    - title: Conditional means and variances
+      subtitle: Explore how delivery times vary with distance
+      href: response_moments.ipynb
+      thumbnail: thumbnails/response_moments.png
     - title: Comparisons
       subtitle: Compare outputs between groups
       href: plot_comparisons.ipynb
