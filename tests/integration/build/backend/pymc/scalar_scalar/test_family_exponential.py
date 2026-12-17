@@ -82,7 +82,7 @@ class TestRightCensoring(ModelComparison):
         with model:
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
@@ -118,7 +118,7 @@ class TestRightTruncation(TestMeanToRate):
 
     @staticmethod
     def make_pymc_response(data, rate, observed):
-        upper = pm.Data("follow_up_data", data["follow_up"].to_numpy(), dims="__obs__")
+        upper = pm.Data("y1__ub_data", data["follow_up"].to_numpy(), dims="__obs__")
         pm.Truncated(
             "y1", pm.Exponential.dist(lam=rate), upper=upper, observed=observed, dims="__obs__"
         )

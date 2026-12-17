@@ -70,6 +70,25 @@ def competing_risks_model_draws(competing_risks_data):
     return model, idata, new_data
 
 
+@pytest.mark.parametrize("trials, extra", [("n", 0), ("n + 2", 2)])
+def test_binomial_trials_can_also_be_a_predictor(data_beetle, trials, extra):
+    """Keep the predictor and evaluated trial counts separate during prediction."""
+    model = bmb.Model(f"prop(y, {trials}) ~ 0 + n", data_beetle, family="binomial")
+    model.build()
+    posterior = xr.Dataset({"n": (("chain", "draw"), [[0.1]])})
+    idata = xr.DataTree.from_dict({"posterior": posterior})
+    new_data = pd.DataFrame({"n": [7, 9]})
+
+    result = model.predict(idata, data=new_data, inplace=False)
+
+    constants = result.predictions_constant_data
+    np.testing.assert_array_equal(constants["n_data"], new_data["n"])
+    np.testing.assert_array_equal(constants["y__trials_data"], new_data["n"] + extra)
+    np.testing.assert_allclose(
+        result.predictions["p"].squeeze(), special.expit(0.1 * new_data["n"])
+    )
+
+
 @pytest.mark.parametrize("trials", ["variable", "constant"])
 def test_binomial_response_prediction_respects_trials(data_beetle, mock_pymc_sample, trials):
     """Test binomial response predictions respect observation-specific or fixed trials."""
@@ -448,7 +467,7 @@ def test_truncated_out_of_sample_operations_preserve_backend(truncated_model_dra
     original_response = original_model[response]
     original_data = {
         name: original_model[name].get_value().copy()
-        for name in ("y_data", "lower_data", "upper_data")
+        for name in ("y_data", "y__lb_data", "y__ub_data")
     }
 
     model.predict(idata, data=data, kind="response", inplace=False, random_seed=1234)
@@ -519,7 +538,7 @@ def test_censored_out_of_sample_operations_preserve_backend(censored_model_draws
     original_model = model.backend.model
     original_response = original_model[response]
     original_y_data = original_model["y_data"].get_value().copy()
-    original_status_data = original_model["status_data"].get_value().copy()
+    original_status_data = original_model["y__status_data"].get_value().copy()
 
     model.predict(idata, data=data, kind="response", inplace=False, random_seed=1234)
     model.predict(idata, data=data, kind="response_conditional", inplace=False, random_seed=1234)
@@ -529,7 +548,9 @@ def test_censored_out_of_sample_operations_preserve_backend(censored_model_draws
     assert model.backend.model is original_model
     assert model.backend.model[response] is original_response
     np.testing.assert_array_equal(original_model["y_data"].get_value(), original_y_data)
-    np.testing.assert_array_equal(original_model["status_data"].get_value(), original_status_data)
+    np.testing.assert_array_equal(
+        original_model["y__status_data"].get_value(), original_status_data
+    )
 
 
 def test_censored_log_likelihood_requires_status(censored_model_draws):
