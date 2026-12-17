@@ -157,9 +157,10 @@ class TestPlotPredictions:
         result = plot_predictions(model, idata, covariates)
         assert isinstance(result, Figure)
 
-    def test_binomial_predictions_use_one_trial(self, data_beetle, mock_pymc_sample):
+    @pytest.mark.parametrize("response", ["p(y, n)", "prop(y, trials=n)"])
+    def test_binomial_predictions_use_one_trial(self, data_beetle, mock_pymc_sample, response):
         """Use a single trial for a binomial response with a trial-count column."""
-        model = bmb.Model("p(y, n) ~ x", data_beetle, family="binomial")
+        model = bmb.Model(f"{response} ~ x", data_beetle, family="binomial")
         idata = model.fit(chains=2)
 
         result = predictions(model, idata, conditional="x")

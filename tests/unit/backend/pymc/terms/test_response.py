@@ -76,6 +76,7 @@ def test_build_response_term_logp(make_response, formula, expected):
     ("family_name", "labels", "probabilities", "expected"),
     [
         ("bernoulli", ["no", "yes", "no"], 0.3, [1, 0, 1]),
+        ("categorical", [0, 2, 1], [0.2, 0.3, 0.5], [0, 2, 1]),
         ("categorical", ["a", "c", "b"], [0.2, 0.3, 0.5], [0, 2, 1]),
     ],
 )
@@ -238,6 +239,37 @@ def test_binomial_new_data(make_response, response_data):
     np.testing.assert_array_equal(actual["successes__trials_data"], [1, 1])
     with pytest.raises(ValueError, match="trials"):
         build_new_response_data(term, new[["y"]], family, "prediction", "response")
+
+
+@pytest.mark.parametrize(
+    "formula, expected",
+    [
+        ("prop(successes, trials=trials + 2)", [9, 11]),
+        ("p(successes, trials + y1)", [10, 13]),
+        ("proportion(successes, 5 + 5)", [10, 10]),
+    ],
+)
+def test_binomial_prediction_evaluates_only_trials(make_response, formula, expected):
+    """Evaluate trial expressions without requiring observed successes."""
+    term = make_response(formula)
+    new = pd.DataFrame({"trials": [7, 9], "y1": [3, 4]})
+
+    result = build_new_response_data(term, new, get_builtin_family("binomial"), "prediction")
+
+    np.testing.assert_array_equal(result["successes__trials_data"], expected)
+
+
+def test_binomial_prediction_skips_missing_trial_expression(make_response):
+    """Default to one trial without evaluating an expression on fabricated inputs."""
+    term = make_response("prop(successes, trials - 1)")
+    new = pd.DataFrame({"x": [1, 2]})
+
+    with pytest.warns(UserWarning, match="Using n=1"):
+        result = build_new_response_data(
+            term, new, get_builtin_family("binomial"), "prediction", "response_params"
+        )
+
+    np.testing.assert_array_equal(result["successes__trials_data"], [1, 1])
 
 
 def test_competing_risks_new_data(make_response, response_data):

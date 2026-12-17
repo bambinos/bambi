@@ -221,7 +221,7 @@ def get_hsgp_attributes(term):
         "groups_n",
         "maximum_distance",
     )
-    attrs_original = term.components[0].call.stateful_transform.__dict__
+    attrs_original = term.components[0].callee.__dict__
     attrs = {}
     for name in names:
         attrs[name] = attrs_original[name]

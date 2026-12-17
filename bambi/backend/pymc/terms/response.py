@@ -1,4 +1,3 @@
-import inspect
 import warnings
 from typing import Literal
 
@@ -7,8 +6,6 @@ import pandas as pd
 import pymc as pm
 import pytensor.tensor as pt
 
-from formulae.terms.call_utils import CallVarsExtractor
-from formulae.terms.call_resolver import get_function_from_module
 from pymc.distributions.continuous import TruncatedNormalRV
 from pymc.distributions.truncated import TruncatedRV
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
@@ -267,8 +264,8 @@ def _build_intervention_censored(
     """Condition a censored response on its observed censoring restriction."""
     response = model[term.label]
     base_dist = response.owner.inputs[0]
-    call_args = _get_call_bound_arguments(term)
-    observed = model[call_args["x"] + "_data"]
+    (value_name,) = term.component.argument_data_names("x")
+    observed = model[value_name + "_data"]
     status = model[f"{term.label}__status_data"]
 
     # A lower censoring limit means that the latent response is below that
@@ -312,8 +309,8 @@ def _build_intervention_competing_risks(
 ) -> dict[pt.TensorVariable, pt.TensorVariable]:
     """Condition a competing-risks response on its observed censoring status."""
     response = model[term.label]
-    call_args = _get_call_bound_arguments(term)
-    observed = model[call_args["y"] + "_data"]
+    (value_name,) = term.component.argument_data_names("y")
+    observed = model[value_name + "_data"]
     status = model[f"{term.label}__status_data"]
     lower = pt.shape_padright(pt.switch(pt.eq(status, 1), observed, -np.inf))
     latent_times = pm.Truncated.dist(
@@ -327,7 +324,7 @@ def _build_censored_data(
 ) -> dict[str, pt.TensorVariable]:
     # NOTE: Statuses could be more efficient (in some cases) if we allowed for scalars.
     #       For now, statuses are vectors of the same length as observed data.
-    value_name = _get_call_bound_arguments(term)["x"]
+    (value_name,) = term.component.argument_data_names("x")
     observed, status = term.data[:, 0], term.data[:, 1]
     observed_data = pm.Data(value_name + "_data", observed, dims=dims, model=model)
     status_data = pm.Data(f"{term.label}__status_data", status, dims=dims, model=model)
@@ -340,7 +337,7 @@ def _build_censored_data(
 
 def _build_cr_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
     """Build time, status, and cause data for a competing-risks likelihood."""
-    value_name = _get_call_bound_arguments(term)["y"]
+    (value_name,) = term.component.argument_data_names("y")
     observed = term.data[:, 0]
     status = term.data[:, 1].astype(int)
     cause = term.data[:, 2].astype(int)
@@ -363,7 +360,7 @@ def _build_argument_data(
 
 
 def _build_truncated_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
-    value_name = _get_call_bound_arguments(term)["x"]
+    (value_name,) = term.component.argument_data_names("x")
     observed_data = pm.Data(value_name + "_data", term.data[:, 0], dims=dims, model=model)
     lower = _build_argument_data(term, "lb", 1, dims, model)
     upper = _build_argument_data(term, "ub", 2, dims, model)
@@ -371,7 +368,7 @@ def _build_truncated_data(term: ResponseTerm, dims: tuple[str], model: pm.Model)
 
 
 def _build_weighted_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
-    value_name = _get_call_bound_arguments(term)["x"]
+    (value_name,) = term.component.argument_data_names("x")
     observed_data = pm.Data(value_name + "_data", term.data[:, 0], dims=dims, model=model)
     weights_data = _build_argument_data(term, "weights", 1, dims, model)
     return {"weights": weights_data, "observed": observed_data}
@@ -392,7 +389,7 @@ def _build_counts_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) ->
 
 
 def _build_binomial_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) -> dict:
-    successes_name = _get_call_bound_arguments(term)["successes"]
+    (successes_name,) = term.component.argument_data_names("successes")
     successes_data = pm.Data(successes_name + "_data", term.data[:, 0], dims=dims, model=model)
     trials_data = _build_argument_data(term, "trials", 1, dims, model)
     return {"observed": successes_data, "n": trials_data}
@@ -401,9 +398,8 @@ def _build_binomial_data(term: ResponseTerm, dims: tuple[str], model: pm.Model) 
 def _build_new_censored_data(
     term: ResponseTerm, data: pd.DataFrame, purpose: Purpose, kind: str | None
 ):
-    call_args = _get_call_bound_arguments(term)
-    value_name = call_args["x"]
-    status_name = call_args["status"]
+    (value_name,) = term.component.argument_data_names("x")
+    (status_name,) = term.component.argument_data_names("status")
     n = data.shape[0]
     data_dict = {}
 
@@ -446,10 +442,9 @@ def _build_new_cr_data(
     term: ResponseTerm, data: pd.DataFrame, purpose: Purpose, kind: str | None
 ) -> dict:
     """Update the response containers used by a competing-risks likelihood."""
-    call_args = _get_call_bound_arguments(term)
-    value_name = call_args["y"]
-    status_name = call_args["status"]
-    cause_name = call_args["cause"]
+    (value_name,) = term.component.argument_data_names("y")
+    (status_name,) = term.component.argument_data_names("status")
+    (cause_name,) = term.component.argument_data_names("cause")
     n = data.shape[0]
 
     if purpose == "prediction" and kind != "response_conditional":
@@ -497,10 +492,9 @@ def _build_new_truncated_data(
     purpose: Purpose,
     kind: str | None,
 ):
-    call_args = _get_call_bound_arguments(term)
-    value_name = call_args["x"]
+    (value_name,) = term.component.argument_data_names("x")
     n = data.shape[0]
-    variables = term.argument_variables()
+    variables = term.argument_variables
 
     requires_bounds = purpose == "log_likelihood" or kind == "response_conditional"
     if requires_bounds:
@@ -543,8 +537,8 @@ def _build_new_truncated_data(
 
 
 def _build_new_constrained_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purpose):
-    value_name = _get_call_bound_arguments(term)["x"]
-    variables = term.argument_variables()
+    (value_name,) = term.component.argument_data_names("x")
+    variables = term.argument_variables
     n = data.shape[0]
 
     bound_names = list(dict.fromkeys(name for names in variables.values() for name in names))
@@ -584,10 +578,9 @@ def _build_new_constrained_data(term: ResponseTerm, data: pd.DataFrame, purpose:
 
 
 def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purpose):
-    call_args = _get_call_bound_arguments(term)
-    value_name = call_args["x"]
+    (value_name,) = term.component.argument_data_names("x")
     n = data.shape[0]
-    variables = term.argument_variables()
+    variables = term.argument_variables
 
     # The response value is required for log-likelihood.
     # Missing weights default to one.
@@ -601,8 +594,8 @@ def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Pu
     data_dict = data.copy()
     data_dict[value_name] = value_data
     if any(name not in data for name in variables.get("weights", ())):
-        component = term.components[0]
-        value = term.call_arguments()["x"].eval(data_dict, component.env)
+        component = term.component
+        value = component.evaluate_argument("x", data_dict)
         weights = np.ones(n)
     else:
         response_data = term.eval_new_data(data_dict)
@@ -616,9 +609,9 @@ def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Pu
 
 
 def _build_new_counts_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purpose):
-    component = term.components[0]
-    count_names = [argument.name for argument in component.call.args]
-    n_variables = term.argument_variables().get("n")
+    component = term.component
+    count_names = [argument.variable_name for argument in component.call.args]
+    n_variables = term.argument_variables.get("n")
     n = data.shape[0]
 
     if purpose == "prediction":
@@ -635,7 +628,7 @@ def _build_new_counts_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purp
         output = {term.label + "_data": observed}
         if n_variables is not None:
             _check_variables_in_data(n_variables, data)
-            totals = term.call_arguments()["n"].eval(data, component.env)
+            totals = component.evaluate_argument("n", data)
             output[f"{term.label}__n_data"] = np.broadcast_to(totals, (n,))
         return output
 
@@ -652,48 +645,31 @@ def _build_new_counts_data(term: ResponseTerm, data: pd.DataFrame, purpose: Purp
 def _build_new_binomial_data(
     term: ResponseTerm, data: pd.DataFrame, purpose: Purpose, kind: str | None
 ):
-    successes_name = _get_call_bound_arguments(term)["successes"]
-    trials_names = term.argument_variables().get("trials")
-    n = data.shape[0]
-    var_names = list(trials_names or ())
-
-    # Successes are required only for log-likelihood.
-    # Trials must be provided if they were not provided as scalars.
+    (successes_name,) = term.component.argument_data_names("successes")
+    trials_names = term.argument_variables.get("trials")
     if purpose == "log_likelihood":
-        var_names = [successes_name] + var_names
-
-    use_default_trials = (
-        purpose == "prediction"
-        and kind == "response_params"
-        and trials_names
-        and any(name not in data.columns for name in trials_names)
-    )
-    if not use_default_trials:
-        _check_variables_in_data(var_names, data)
-
-    if purpose == "prediction":
-        data_dict = {successes_name: np.zeros(n, dtype=term.data.dtype)}
+        _check_variables_in_data([successes_name, *(trials_names or ())], data)
+        response = term.eval_new_data(data)
+        successes, trials = response[:, 0], response[:, 1]
     else:
-        data_dict = {successes_name: data[successes_name].to_numpy()}
-
-    for name in trials_names or ():
-        data_dict[name] = np.ones(n, dtype=int) if use_default_trials else data[name].to_numpy()
-
-    response_data = term.eval_new_data(pd.DataFrame(data_dict))
-    successes, trials = response_data[:, 0], response_data[:, 1]
-    output = {successes_name + "_data": successes}
-
-    if trials_names is not None:
-        if use_default_trials:
-            trials = np.ones(n, dtype=int)
+        successes = np.zeros(len(data), dtype=term.data.dtype)
+        if trials_names is None:
+            return {successes_name + "_data": successes}
+        if kind == "response_params" and any(name not in data for name in trials_names):
+            trials = np.ones(len(data), dtype=int)
             warnings.warn(
                 "Using n=1 for Binomial response-parameter predictions because the variables "
                 f"{list(trials_names)} used for the trials were not provided. Pass them "
                 "explicitly to predict for a different number of trials.",
                 UserWarning,
             )
-        output[f"{term.label}__trials_data"] = trials
+        else:
+            _check_variables_in_data(trials_names, data)
+            trials = term.matrix.evaluate_new_data(data)
 
+    output = {successes_name + "_data": successes}
+    if trials_names is not None:
+        output[f"{term.label}__trials_data"] = trials
     return output
 
 
@@ -722,7 +698,7 @@ def _build_new_generic_data(
                 # Formulae validates raw category labels before Bambi derives PyMC category indexes.
                 # Use a fitted level to evaluate a missing categorical response.
                 else (
-                    np.full(n, term.reference)
+                    np.full(n, term.component.levels[0])
                     if term.categorical
                     else np.zeros(n, dtype=term.data.dtype)
                 )
@@ -770,19 +746,3 @@ def _build_new_generic_data(
             )
 
     return output
-
-
-def _get_call_bound_arguments(term: ResponseTerm) -> dict:
-    component = term.components[0]
-    args = component.call.args
-    kwargs = component.call.kwargs
-    transform = get_function_from_module(component.call.callee, component.env)
-    if getattr(transform, "__stateful_transform__", False):
-        # Stateful transforms expose their input signature through `__call__`.
-        bound = inspect.signature(transform.__call__).bind(None, *args, **kwargs)
-        parameters = list(dict(bound.arguments))[1:]
-    else:
-        bound = inspect.signature(transform).bind(*args, **kwargs)
-        parameters = list(dict(bound.arguments))
-    arguments = CallVarsExtractor(component.call).get()
-    return dict(zip(parameters, arguments))
