@@ -13,6 +13,7 @@ from matplotlib.figure import Figure, SubFigure
 from pandas import DataFrame
 from xarray import DataArray, DataTree
 
+from bambi.families import Link
 from bambi.interpret._typing import ConditionalValues
 from bambi.interpret.ops import get_comparison_func, get_slope_func
 from bambi.interpret.plots import PlottingConfig, plot
@@ -156,6 +157,7 @@ def compare(
     comparison_fn: Callable,
     context_data: DataFrame | None = None,
     average_by: str | list[str] | None = None,
+    link: Link | None = None,
 ) -> dict[str, DataArray]:
     """Compare samples in a DataTree group given a `ComparisonVariable`.
 
@@ -175,6 +177,8 @@ def compare(
         Rows shared by all values of the focal variable.
     average_by : str, list[str], or None
         Groups to average within before comparing predictions.
+    link : Link or None
+        Link to apply when averaging predictions.
 
     Returns
     -------
@@ -195,7 +199,7 @@ def compare(
     # Average predictions for each value before forming pairs, if requested.
     if average_by is not None:
         for i, draws in enumerate(filtered_draws):
-            filtered_draws[i], _ = _average_draws(draws, context_data, average_by)
+            filtered_draws[i], _ = _average_draws(draws, context_data, average_by, link)
 
     # Generate unique pairs in the order supplied by the user.
     paired_draws = combinations(enumerate(filtered_draws), r=2)
@@ -324,7 +328,7 @@ def get_summary_stats(
 
 
 def _average_draws(
-    x: DataArray, data: DataFrame, by: str | list[str]
+    x: DataArray, data: DataFrame, by: str | list[str], link: Link | None = None
 ) -> tuple[DataArray, DataFrame]:
     """Average draws over the rows of `data` that share the same values of `by`.
 
@@ -340,6 +344,8 @@ def _average_draws(
         The data used to compute the draws, one row per `__obs__` entry.
     by : str or list[str]
         Column name(s) to group by. `"all"` averages over all the rows.
+    link : Link or None
+        If provided, average on the link scale and apply the inverse link to each mean.
 
     Returns
     -------
@@ -357,12 +363,17 @@ def _average_draws(
             groups = grouped.ngroup().to_numpy()
             groups_data = grouped.size().index.to_frame(index=False)
 
+    if link is not None:
+        # Some links adjust boundary values in place. Keep the original draws intact.
+        x = xr.apply_ufunc(link.link, x.copy())
     averaged = (
         x.groupby(xr.DataArray(groups, dims="__obs__", name="__group__"))
         .mean()
         .rename({"__group__": "__obs__"})
         .transpose(*x.dims)
     )
+    if link is not None:
+        averaged = xr.apply_ufunc(link.inverse_link, averaged)
     return averaged, groups_data
 
 
@@ -516,6 +527,7 @@ def predictions(
     idata: DataTree,
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list[str] | None = None,
+    average_scale: str = "response",
     target: str = "mean",
     use_hdi: bool = True,
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
@@ -538,6 +550,10 @@ def predictions(
         across all rows. If `conditional` is omitted, Bambi averages predictions over the observed
         data. Otherwise, it averages predictions over the grid defined by `conditional`.
         For `target="variance"`, this averages the conditional variances within each draw.
+    average_scale : {"response", "link"}
+        By default, average predictions on the response scale. With `"link"`, apply
+        the link before averaging and the inverse link afterwards. This requires
+        `average_by` and a parameter with a link, such as `target="p"`.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
         or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
@@ -550,7 +566,8 @@ def predictions(
         arviz rcParams. When a list is provided, multiple nested intervals are computed.
         Pass None to omit credible intervals.
     transforms : dict or None
-        Dictionary of transformations to apply to predictions.
+        Transform predictions before averaging on the response scale.
+        With `average_scale="link"`, transform the result after applying the inverse link.
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
@@ -605,6 +622,23 @@ def predictions(
 
     prob = validate_prob(prob)
 
+    if average_scale == "response":
+        link = None
+    elif average_scale == "link":
+        if average_by is None:
+            raise ValueError('With average_scale="link", set average_by="all" or specify a column.')
+        link = model.family.link.get(target)
+        if (
+            link is None
+            or link.link is None
+            or resolve_target(model, target).predict_kind != "response_params"
+        ):
+            raise ValueError(
+                'With average_scale="link", specify a parameter with a link, e.g. target="p".'
+            )
+    else:
+        raise ValueError("'average_scale' must be either 'response' or 'link'.")
+
     transforms = transforms or {}
 
     cond = ConditionalVariables.from_param(model.data, conditional)
@@ -630,8 +664,10 @@ def predictions(
     response_transform = transforms.get(target_info.response_name, identity)
     y_hat = as_dataset(idata[target_info.group])[target_info.var_name]
 
+    if link is not None:
+        y_hat, preds_data = _average_draws(y_hat, preds_data, average_by, link)
     y_hat = response_transform(y_hat)
-    if average_by is not None:
+    if average_by is not None and link is None:
         y_hat, preds_data = _average_draws(y_hat, preds_data, average_by)
     stats_data = get_summary_stats(y_hat, prob, use_hdi)
     summary_df = aggregate(
@@ -648,6 +684,7 @@ def plot_predictions(
     idata: DataTree,
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list[str] | None = None,
+    average_scale: str = "response",
     target: str = "mean",
     use_hdi: bool = True,
     prob: float | list[float] | None = az.rcParams["stats.ci_prob"],
@@ -673,6 +710,10 @@ def plot_predictions(
         across all rows. If `conditional` is omitted, Bambi averages predictions over the observed
         data. Otherwise, it averages predictions over the grid defined by `conditional`.
         For `target="variance"`, this averages the conditional variances within each draw.
+    average_scale : {"response", "link"}
+        By default, average predictions on the response scale.
+        With `"link"`, apply the link before averaging and the inverse link afterwards.
+        This requires `average_by` and a parameter with a link, such as `target="p"`.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
         or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
@@ -685,7 +726,8 @@ def plot_predictions(
         arviz rcParams. When a list is provided, nested bands with decreasing opacity
         are drawn. Pass None to omit bands.
     transforms : dict or None
-        Dictionary of transformations to apply to predictions.
+        Transform predictions before averaging on the response scale.
+        With `average_scale="link"`, transform the result after applying the inverse link.
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
@@ -724,6 +766,7 @@ def plot_predictions(
         idata=idata,
         conditional=conditional,
         average_by=average_by,
+        average_scale=average_scale,
         target=target,
         use_hdi=use_hdi,
         prob=prob,
@@ -752,6 +795,7 @@ def comparisons(
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list[str] | None = None,
     average_first: bool = False,
+    average_scale: str = "response",
     target: str = "mean",
     comparison: Callable[[DataArray, DataArray], DataArray] | str = "diff",
     use_hdi: bool = True,
@@ -784,6 +828,10 @@ def comparisons(
         If `True`, average the predictions for each value of `wrt` and then compare the averages.
         In both cases, averaging is performed within each draw over the observations specified
         by `average_by`. Setting `average_first=True` requires `average_by`.
+    average_scale : {"response", "link"}
+        By default, average on the response scale.
+        With `"link"`, apply the link before averaging and the inverse link before comparing.
+        This requires `average_first=True` and a parameter with a link, such as `target="p"`.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
         or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
@@ -848,6 +896,23 @@ def comparisons(
     if average_first and average_by is None:
         raise ValueError('With average_first=True, set average_by="all" or specify a column.')
 
+    if average_scale == "response":
+        link = None
+    elif average_scale == "link":
+        if not average_first:
+            raise ValueError('With average_scale="link", set average_first=True.')
+        link = model.family.link.get(target)
+        if (
+            link is None
+            or link.link is None
+            or resolve_target(model, target).predict_kind != "response_params"
+        ):
+            raise ValueError(
+                'With average_scale="link", specify a parameter with a link, e.g. target="p".'
+            )
+    else:
+        raise ValueError("'average_scale' must be either 'response' or 'link'.")
+
     comparison_fn = get_comparison_func(comparison)
     con = ComparisonVariable.from_param(model.data, wrt)
 
@@ -875,6 +940,7 @@ def comparisons(
         comparison_fn,
         context_data=context_data,
         average_by=average_by if average_first else None,
+        link=link,
     )
 
     summary_data = context_data
@@ -926,6 +992,7 @@ def plot_comparisons(
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list | None = None,
     average_first: bool = False,
+    average_scale: str = "response",
     target: str = "mean",
     comparison: Callable[[DataArray, DataArray], DataArray] | str = "diff",
     use_hdi: bool = True,
@@ -961,6 +1028,10 @@ def plot_comparisons(
         If `True`, average the predictions for each value of `wrt` and then compare the averages.
         In both cases, averaging is performed within each draw over the observations specified
         by `average_by`. Setting `average_first=True` requires `average_by`.
+    average_scale : {"response", "link"}
+        By default, average on the response scale.
+        With `"link"`, apply the link before averaging and the inverse link before comparing.
+        This requires `average_first=True` and a parameter with a link, such as `target="p"`.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
         or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
@@ -1027,9 +1098,10 @@ def plot_comparisons(
         model=model,
         idata=idata,
         wrt=wrt,
-        average_first=average_first,
         conditional=conditional,
         average_by=average_by,
+        average_first=average_first,
+        average_scale=average_scale,
         target=target,
         comparison=comparison,
         use_hdi=use_hdi,
