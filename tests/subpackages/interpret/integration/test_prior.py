@@ -26,11 +26,12 @@ def test_prior_predictions(prior_model):
 
     result = bmb.interpret.predictions(model, idata, conditional=grid, group="prior")
 
-    mu = result.draws.predictions["mu"]
+    mu = result.draws.moments["mean"]
     np.testing.assert_allclose(mu[..., 0], intercept)
     np.testing.assert_allclose(mu[..., 1], intercept + 2 * prior["x"])
+    np.testing.assert_allclose(result.draws.moments["variance"][..., 0], prior["sigma"] ** 2)
     assert "posterior" not in result.draws
-    assert "posterior" not in idata and "predictions" not in idata
+    assert "posterior" not in idata and "moments" not in idata
 
 
 def test_prior_predictive_plot(prior_model):
@@ -51,11 +52,28 @@ def test_prior_comparisons_and_slopes(prior_model):
     idata = xr.DataTree.from_dict({"prior": idata.prior.dataset})
     expected = idata.prior["x"].mean().item()
 
-    comparisons = bmb.interpret.comparisons(model, idata, contrast={"x": [0.0, 1.0]}, group="prior")
+    comparisons = bmb.interpret.comparisons(model, idata, wrt={"x": [0.0, 1.0]}, group="prior")
     slopes = bmb.interpret.slopes(model, idata, wrt="x", group="prior")
 
     np.testing.assert_allclose(comparisons.summary.estimate, expected)
     np.testing.assert_allclose(slopes.summary.estimate, expected)
+
+
+def test_compare_prior_means(prior_model):
+    """Compare prior predictions after averaging over a common grid of groups."""
+    model, idata = prior_model
+
+    result = bmb.interpret.comparisons(
+        model,
+        idata,
+        {"x": [2.0, 0.0]},
+        conditional="g",
+        group="prior",
+        average_by="all",
+        average_first=True,
+    )
+
+    assert result.summary.estimate.item() == pytest.approx(-2 * idata.prior["x"].mean().item())
 
 
 def test_select_group(prior_model):
@@ -68,7 +86,7 @@ def test_select_group(prior_model):
     prior = bmb.interpret.predictions(model, idata, group="prior")
 
     np.testing.assert_allclose(default.summary.estimate, 0)
-    assert prior.draws.predictions.sizes["draw"] == idata.prior.sizes["draw"]
+    assert prior.draws.moments.sizes["draw"] == idata.prior.sizes["draw"]
     assert prior.draws.posterior.dataset.identical(posterior)
     assert idata.posterior.dataset.identical(posterior)
 

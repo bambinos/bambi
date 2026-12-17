@@ -149,7 +149,7 @@ class TestRegisteredTotals(ModelComparison):
 
         with model:
             observed = pm.Data("y1_y2_y3_y4_data", counts, dims=response_dims)
-            totals = pm.Data("n_data", data["n"].to_numpy(), dims="__obs__")
+            totals = pm.Data("y1_y2_y3_y4__n_data", data["n"].to_numpy(), dims="__obs__")
             state = pm.Data("state__idx", codes.astype("int32"), dims="__obs__")
             intercept = pm.Normal("Intercept", np.zeros(3), np.full(3, 2.5), dims=contrast)
             state_scale = pm.HalfNormal("1|state_sigma", np.full(3, 2.5), dims=contrast)

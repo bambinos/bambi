@@ -156,7 +156,7 @@ class TestNonlinearSoftplus(ModelComparison):
 
         with model:
             observed = pm.Data("c1_c2_c3_data", counts, dims=response_dims)
-            totals = pm.Data("n_data", n, dims="__obs__")
+            totals = pm.Data("c1_c2_c3__n_data", n, dims="__obs__")
             rate_z = pm.Data("rate_z_data", z, dims="__obs__")
             rate_intercept = pm.Normal("rate_Intercept", np.float64(0), np.float64(1), shape=())
             rate_slope = pm.Normal("rate_z", np.float64(0), np.float64(1), shape=())
@@ -262,7 +262,7 @@ class TestQuadraticOffset(ModelComparison):
 
         with model:
             observed = pm.Data("counts_obs_data", counts, dims=response_dims)
-            totals = pm.Data("n_data", n, dims="__obs__")
+            totals = pm.Data("counts_obs__n_data", n, dims="__obs__")
             x_data = pm.Data("curve_data", x_squared, dims="__obs__")
             offset = pm.Data("offset(z)_data", offset_value, dims="__obs__")
             slope = pm.Normal("curve", np.zeros(3), np.full(3, slope_scale), dims=dim)

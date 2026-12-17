@@ -87,7 +87,7 @@ class TestWeightedLikelihood(ModelComparison):
         with model:
             observed = pm.Data("y_data", y, dims="__obs__")
             x_data = pm.Data("x_data", x, dims="__obs__")
-            weights = pm.Data("w_data", w, dims="__obs__")
+            weights = pm.Data("y__weights_data", w, dims="__obs__")
             kappa_data = pm.Data("kappa_z_data", z, dims="__obs__")
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())

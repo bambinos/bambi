@@ -69,7 +69,7 @@ ORDINAL_FAMILIES = (
 __version__ = version("bambi")
 
 
-class Model:
+class Model:  # pylint: disable=too-many-public-methods
     """Specification of model class
 
     Parameters
@@ -1431,6 +1431,82 @@ class Model:
             idata=idata, data=data, inplace=inplace, progressbar=progressbar
         )
 
+    def moments(self, idata, data=None, include_group_specific=True):
+        """Compute the conditional mean and variance of the response.
+
+        Parameters
+        ----------
+        idata : DataTree
+            Posterior draws returned by `fit()`. The method recomputes fitted values for the
+            requested data and group-specific effects without modifying `idata`.
+        data : pd.DataFrame, optional
+            New observations for which to compute the moments. If omitted, use the original
+            observations, even if `idata` contains predictions for other data.
+        include_group_specific : bool, optional
+            Include group-specific effects in the predictions. Defaults to `True`.
+
+        Returns
+        -------
+        tuple of xr.DataArray
+            Conditional mean and variance on the response scale for each posterior draw.
+            A variance shared by all observations can omit the observation dimension.
+
+        Raises
+        ------
+        NotImplementedError
+            If the response or family does not support conditional moments.
+
+        Examples
+        --------
+        >>> mean, variance = model.moments(idata)
+        >>> new_mean, new_variance = model.moments(idata, data=new_data)
+        """
+        response = self.response_term
+        if (
+            response.is_censored
+            or response.is_truncated
+            or response.is_constrained
+            or response.is_competing_risks
+        ):
+            raise NotImplementedError(
+                "Conditional moments are not available for censored, truncated, constrained, "
+                "or competing-risks responses."
+            )
+
+        # Always recompute parameters of the response to ensure consistency with
+        # `data` and `include_group_specific`.
+        idata = self.predict(
+            idata=idata,
+            data=data,
+            kind="response_params",
+            include_group_specific=include_group_specific,
+            inplace=False,
+        )
+
+        if data is None:
+            draws = idata.posterior
+        else:
+            draws = idata.predictions
+
+        params = {name: draws[p.label] for name, p in self.conditional_parameters.items()}
+        for name, parameter in self.marginal_parameters.items():
+            if isinstance(parameter.prior, (int, float)):
+                # Parameter is set to a constant value, use as is.
+                params[name] = xr.DataArray(float(parameter.prior))
+            else:
+                params[name] = idata.posterior[parameter.label]
+
+        if response.is_binomial:
+            if data is None:
+                params["n"] = xr.DataArray(response.data[:, 1], dims="__obs__")
+            elif "trials" in response.scalar_mapping:
+                params["n"] = xr.DataArray(response.scalar_mapping["trials"])
+            else:
+                # It's in the constant data because the prediction adds it there
+                params["n"] = idata.predictions_constant_data[f"{response.label}__trials_data"]
+
+        return self.family.moments(params)
+
     def r2_score(self, idata, summary=True):
         r"""Bayesian R² for regression models.
 
@@ -1464,9 +1540,8 @@ class Model:
         Parameters
         ----------
         idata : DataTree
-            The `DataTree` instance returned by `.fit()`. If its `posterior` group does not
-            contain the parameters of the response distribution, they are computed with
-            `.predict(idata, kind="response_params")` and added to `idata`.
+            The `DataTree` returned by `fit()`. The method recomputes fitted values for the
+            original observations without modifying `idata`.
         summary : bool, optional
             If `True`, it returns a summary of the R². Otherwise, it returns the posterior draws
             of the R².
@@ -1491,31 +1566,11 @@ class Model:
         The American Statistician, 73(3), 307–309.
         <https://doi.org/10.1080/00031305.2018.1549100>
         """
-        response = self.response_term
-        if (
-            response.is_censored
-            or response.is_truncated
-            or response.is_constrained
-            or response.is_competing_risks
-        ):
-            raise NotImplementedError(
-                "The Bayesian R² is not available for censored, truncated, constrained, or "
-                "competing-risks responses."
-            )
-
-        parent = self.family.likelihood.parent
-        pred_mean = self.parameters[parent].label
-
-        if pred_mean not in as_dataset(idata["posterior"]):
-            self.predict(idata, kind="response_params", inplace=True)
-
         try:
             with warnings.catch_warnings():
                 # Infinite moments are handled below with the residual R² fallback
                 warnings.simplefilter("ignore", UserWarning)
-                mean, variance = self.family.conditional_moments(
-                    self, as_dataset(idata["posterior"])
-                )
+                mean, variance = self.moments(idata)
         except NotImplementedError as error:
             raise NotImplementedError(
                 f"The Bayesian R² is not available for the '{self.family.name}' family. {error}"
@@ -1527,7 +1582,10 @@ class Model:
                 "draws, so the Bayesian R² is not defined. Returning the residual R² instead.",
                 UserWarning,
             )
-            return residual_r2(idata, pred_mean=pred_mean, obs_name=response.name, summary=summary)
+            pred_mean = self.parameters[self.family.likelihood.parent].label
+            return residual_r2(
+                idata, pred_mean=pred_mean, obs_name=self.response_term.name, summary=summary
+            )
 
         # The residual variance is the average of the conditional variances over observations
         variance = variance.broadcast_like(mean).mean("__obs__")

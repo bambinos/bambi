@@ -59,13 +59,92 @@ def distributional_fixture(mock_pymc_sample):
 
 class TestPredictions:
 
+    def test_average_scale(self, cancellation_model):
+        """Average probabilities or logits and return both results as probabilities."""
+        model, idata = cancellation_model
+        grid = {"plan": ["A"], "x": [0, 1]}
+        kwargs = dict(conditional=grid, target="p", average_by="all")
+
+        response = predictions(model, idata, **kwargs)
+        link = predictions(model, idata, **kwargs, average_scale="link")
+        transformed = predictions(
+            model, idata, **kwargs, average_scale="link", transforms={"cancel": np.square}
+        )
+
+        assert response.summary.estimate.item() == pytest.approx(0.35)
+        assert link.summary.estimate.item() == pytest.approx(1 / 3)
+        assert transformed.summary.estimate.item() == pytest.approx(1 / 9)
+        np.testing.assert_allclose(link.draws.predictions["p"], response.draws.predictions["p"])
+
+    @pytest.mark.parametrize("target", ["mean", "variance", "cancel"])
+    def test_link_requires_parameter(self, cancellation_model, target):
+        """Require a named parameter for link averaging even when p equals the mean."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="parameter with a link"):
+            predictions(model, idata, target=target, average_by="all", average_scale="link")
+
+    def test_link_requires_average_by(self, cancellation_model):
+        """Require a population for averaging on the link scale."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="average_by"):
+            predictions(model, idata, target="p", average_scale="link")
+
+    def test_unsupported_average_scale(self, cancellation_model):
+        """Identify the supported averaging scales."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="response.*link"):
+            predictions(model, idata, target="p", average_by="all", average_scale="log")
+
+    def test_unavailable_forward_link(self, food_choice):
+        """Let the family report that softmax has no forward link."""
+        model, idata = food_choice
+
+        with pytest.raises(NotImplementedError, match="link not implemented"):
+            predictions(model, idata, target="p", average_by="all", average_scale="link")
+
+    def test_regional_profiles_and_observed_averages(self, mock_pymc_sample):
+        """Distinguish predictions at the overall mean from averages over observed rows."""
+        data = pd.DataFrame(
+            {
+                "region": pd.Categorical(
+                    ["south", "north", "south", "north", "south"],
+                    categories=["south", "north"],
+                    ordered=True,
+                ),
+                "x": [1.0, 8.0, 4.0, 6.0, 1.0],
+                "y": [1.0, 3.0, 2.0, 4.0, 5.0],
+            },
+            index=[10, 6, 10, 10, 6],
+        )
+        model = bmb.Model("y ~ 0 + region + center(x)", data)
+        idata = model.fit(chains=2, draws=10, random_seed=42).copy(deep=True)
+        idata.posterior["region"].values[...] = [10, 30]
+        idata.posterior["center(x)"].values[...] = 1
+
+        rows = predictions(model, idata).summary
+        profiles = predictions(model, idata, conditional="region").summary
+        averages = predictions(model, idata, average_by="region").summary
+
+        pd.testing.assert_series_equal(rows.region, data.region.reset_index(drop=True))
+        np.testing.assert_allclose(rows.estimate, [7, 34, 10, 32, 7])
+        assert profiles.region.tolist() == averages.region.tolist() == ["south", "north"]
+        np.testing.assert_allclose(profiles.x, 4)
+        np.testing.assert_allclose(profiles.estimate, [10, 30])
+        np.testing.assert_allclose(averages.estimate, [8, 33])
+
     def test_binomial_predictions_keep_literal_trials(self, data_beetle, mock_pymc_sample):
         """Keep a literal trial count out of the prediction grid."""
         model = bmb.Model("p(y, 62) ~ x", data_beetle, family="binomial")
         idata = model.fit(chains=2)
 
         result = predictions(model, idata, conditional="x")
+        probability = predictions(model, idata, conditional="x", target="p")
+
         assert "n" not in result.summary
+        np.testing.assert_allclose(result.summary.estimate, 62 * probability.summary.estimate)
 
     def test_boolean_covariate(self, boolean_data_fixture):
         """Hold a boolean covariate at its mode when it is not in the grid."""
@@ -84,7 +163,7 @@ class TestPredictions:
         result = predictions(model, idata, {"hp": [100, 150]}, prob=[0.5, 0.9], use_hdi=False)
 
         # Each pair of endpoints leaves equal posterior mass in the two tails.
-        mu = result.draws.predictions["mu"].transpose("chain", "draw", "__obs__")
+        mu = result.draws.moments["mean"].transpose("chain", "draw", "__obs__")
         expected = np.quantile(mu, [0.05, 0.25, 0.75, 0.95], axis=(0, 1))
         columns = ["lower_5.0%", "lower_25.0%", "upper_75.0%", "upper_95.0%"]
         np.testing.assert_allclose(result.summary[columns], expected.T)
@@ -97,7 +176,7 @@ class TestPredictions:
         unit = predictions(model, idata, conditional, prob=0.9)
         result = predictions(model, idata, conditional, average_by=average_by, prob=0.9)
 
-        mu = unit.draws.predictions["mu"]
+        mu = unit.draws.moments["mean"]
         by = [] if average_by == "all" else np.atleast_1d(average_by).tolist()
         # Every group in the grid contributes one interval, including the pooled case.
         if by:
@@ -120,7 +199,7 @@ class TestPredictions:
         """Report normalized probabilities for all categories at every predictor value."""
         model, idata = food_choice
 
-        result = predictions(model, idata, conditional={"length": [30.0, 50.0, 70.0]})
+        result = predictions(model, idata, conditional={"length": [30.0, 50.0, 70.0]}, target="p")
         summary = result.summary
 
         assert len(summary) == 9
@@ -139,7 +218,7 @@ class TestPredictions:
         model = bmb.Model("flower ~ upper_body", data, family="categorical")
         idata = model.fit(draws=5, chains=2, random_seed=42)
 
-        summary = predictions(model, idata, average_by="upper_body", prob=None).summary
+        summary = predictions(model, idata, average_by="upper_body", target="p", prob=None).summary
 
         assert len(summary) == 6
         grouped = summary.groupby("upper_body", observed=True)
@@ -151,6 +230,24 @@ class TestPredictions:
 
 
 class TestPlotPredictions:
+
+    def test_plot_link_averages(self, cancellation_model):
+        """Show the inverse logit of each plan's mean logit."""
+        model, idata = cancellation_model
+
+        figure = plot_predictions(
+            model,
+            idata,
+            conditional={"plan": ["A", "B"], "x": [0, 1]},
+            average_by="plan",
+            target="p",
+            average_scale="link",
+            prob=None,
+        )
+
+        np.testing.assert_allclose(
+            figure.axes[0].collections[0].get_offsets()[:, 1], [1 / 3, 2 / 3]
+        )
 
     @pytest.mark.parametrize(
         "covariates",
@@ -167,9 +264,10 @@ class TestPlotPredictions:
         result = plot_predictions(model, idata, covariates)
         assert isinstance(result, Figure)
 
-    def test_binomial_predictions_use_one_trial(self, data_beetle, mock_pymc_sample):
+    @pytest.mark.parametrize("response", ["p(y, n)", "prop(y, trials=n)"])
+    def test_binomial_predictions_use_one_trial(self, data_beetle, mock_pymc_sample, response):
         """Use a single trial for a binomial response with a trial-count column."""
-        model = bmb.Model("p(y, n) ~ x", data_beetle, family="binomial")
+        model = bmb.Model(f"{response} ~ x", data_beetle, family="binomial")
         idata = model.fit(chains=2)
 
         result = predictions(model, idata, conditional="x")
@@ -320,7 +418,7 @@ class TestPlotPredictions:
     def test_categorical_response(self, food_choice, covariates):
         """Render category-specific effects for a categorical response."""
         model, idata = food_choice
-        result = plot_predictions(model, idata, covariates)
+        result = plot_predictions(model, idata, covariates, target="p")
         assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
@@ -333,7 +431,7 @@ class TestPlotPredictions:
         if group is not None:
             subplot_kwargs = {"main": "length", "group": group}
 
-        figure = plot_predictions(model, idata, "length", subplot_kwargs=subplot_kwargs)
+        figure = plot_predictions(model, idata, "length", target="p", subplot_kwargs=subplot_kwargs)
 
         assert figure.legends[0].get_title().get_text() == label
 
