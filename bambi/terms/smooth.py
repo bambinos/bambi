@@ -27,9 +27,8 @@ class SmoothTerm(BaseTerm):
         self.data = term.data
         self.prefix = prefix
 
-        if self.components[0].call.stateful_transform.by_levels is not None:
-            variable = self.components[0].call.kwargs["by"]
-            if not isinstance(variable, formulae.terms.call_resolver.LazyVariable):
+        if self.transform.by_levels is not None:
+            if self.by_name is None:
                 raise ValueError("Smooth 'by' must identify one categorical variable.")
 
     @property
@@ -73,11 +72,11 @@ class SmoothTerm(BaseTerm):
 
     @property
     def basis(self):
-        return self.components[0].call.stateful_transform.__transform_name__
+        return self.transform.__transform_name__
 
     @property
     def transform(self):
-        return self.components[0].call.stateful_transform
+        return self.components[0].callee
 
     @property
     def by_levels(self):
@@ -87,7 +86,7 @@ class SmoothTerm(BaseTerm):
     def by_name(self):
         if self.by_levels is None:
             return None
-        return self.components[0].call.kwargs["by"].name
+        return self.components[0].get_argument("by").variable_name
 
     @property
     def shared(self):
@@ -101,7 +100,7 @@ class SmoothTerm(BaseTerm):
 
     @property
     def null_space_dimension(self):
-        return self.components[0].call.stateful_transform.null_space_dimension
+        return self.transform.null_space_dimension
 
     @property
     def unpenalized_prior_keys(self):

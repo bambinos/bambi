@@ -458,8 +458,7 @@ def _build_predictions(
     if model.response_term.is_binomial:
         # If response is binomial, trials is not a literal, and it's not passed as conditional,
         # set trials to 1 for predictions.
-        trials = model.response_term.components[0].call.args[1]
-        trials_name = getattr(trials, "name", None)
+        trials_name = model.response_term.component.get_argument("trials").variable_name
         if trials_name is not None and trials_name not in preds_data:
             preds_data[trials_name] = 1
 
@@ -569,8 +568,7 @@ def predictions(
     if model.response_term.is_binomial:
         # If response is binomial, trials is not a literal, and it's not passed as conditional,
         # set trials to 1 for predictions.
-        trials = model.response_term.components[0].call.args[1]
-        trials_name = getattr(trials, "name", None)
+        trials_name = model.response_term.component.get_argument("trials").variable_name
         if trials_name is not None and trials_name not in preds_data:
             preds_data[trials_name] = 1
 
