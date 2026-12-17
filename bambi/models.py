@@ -1847,11 +1847,10 @@ def prepare_data(
 
     # Boolean columns enter the design as 0/1. Store them as integers.
     bool_columns = data[columns].select_dtypes(["bool", "boolean"]).columns
-    # Boolean columns enter the design as 0/1. Store them as integers.
-    bool_columns = data[columns].select_dtypes(["bool", "boolean"]).columns
     bool_columns = bool_columns.difference(to_convert)
 
     return data.astype(dict.fromkeys(bool_columns, int))
+
 
 def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
