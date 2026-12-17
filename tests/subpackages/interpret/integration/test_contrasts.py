@@ -90,3 +90,59 @@ def test_ambiguous_profiles(cancellation_model):
         interpret.contrast(preds, method="pairwise", wrt="plan")
     with pytest.raises(ValueError, match="method"):
         interpret.contrast(preds, method="unknown", wrt="plan", by="region")
+
+
+def test_named_contrasts(cancellation_model):
+    """Apply several named contrasts by level within each region, allowing omitted levels."""
+    model, idata = cancellation_model
+    idata.posterior["region"].values[...] = 0.5
+    preds = interpret.predictions(
+        model, idata, conditional={"plan": ["C", "A", "B"], "region": ["south", "north"]}
+    )
+    method = {
+        "C vs average": {"A": -0.5, "B": -0.5, "C": 1},
+        "B vs A": {"B": 1, "A": -1},
+    }
+
+    result = interpret.contrast(preds, method=method, by="region")
+
+    assert result.summary.contrast.tolist() == ["C vs average", "B vs A"] * 2
+    assert result.summary.region.tolist() == ["south"] * 2 + ["north"] * 2
+    p = preds.draws.moments["mean"].values
+    expected = p[..., :2] - (p[..., 2:4] + p[..., 4:]) / 2
+    np.testing.assert_allclose(result.draws.estimates["estimate"][..., ::2], expected)
+    np.testing.assert_allclose(
+        result.draws.estimates["estimate"][..., 1::2], p[..., 4:] - p[..., 2:4]
+    )
+
+
+@pytest.mark.parametrize(
+    "method, message",
+    [
+        ({}, "at least one contrast"),
+        ({"empty": {}}, "coefficients by level"),
+        ({"unknown": {"A": -1, "D": 1}}, "Unknown levels"),
+        ({"invalid": {"A": 1, "B": 1}}, "sum to zero"),
+    ],
+)
+def test_invalid_coefficients(cancellation_model, method, message):
+    """Report invalid coefficients before computing any contrasts."""
+    model, idata = cancellation_model
+    preds = interpret.predictions(model, idata, conditional="plan")
+
+    with pytest.raises(ValueError, match=message):
+        interpret.contrast(preds, method=method)
+
+
+def test_contrast_group_order(cancellation_model):
+    """Match numeric levels by value across groups with different observation orders."""
+    model, idata = cancellation_model
+    idata.posterior["region"].values[...] = 0.5
+    preds = interpret.predictions(model, idata, prob=None)
+    method = {"Change": {1: 1, 0: -1}}
+
+    result = interpret.contrast(preds, method=method, wrt="x", by="region")
+
+    p = preds.draws.moments["mean"].values
+    assert result.summary.region.tolist() == ["south", "north"]
+    np.testing.assert_allclose(result.draws.estimates["estimate"], p[..., [2, 1]] - p[..., [0, 3]])

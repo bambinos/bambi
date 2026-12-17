@@ -170,6 +170,10 @@
       subtitle: Compare cancellation probabilities across plans and regions
       href: averaging_predictions.ipynb
       thumbnail: thumbnails/averaging_predictions.png
+    - title: Linear contrasts
+      subtitle: Compare predictions, slopes and pay gaps across industries
+      href: linear_contrasts.ipynb
+      thumbnail: thumbnails/linear_contrasts.png
     - title: Slopes
       subtitle: Determine how the response changes
       href: plot_slopes.ipynb
