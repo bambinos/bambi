@@ -184,5 +184,6 @@ def prepare_new_data(
         raise ValueError("'data' does not contain any complete observation.")
 
     # Boolean columns are stored as integers, as in the training data.
-    bool_columns = data.select_dtypes(["bool", "boolean"]).columns.difference(to_convert)
-    return data.astype({col: "Int64" if data[col].hasnans else int for col in bool_columns})
+    bool_columns = data[columns].select_dtypes(["bool", "boolean"]).columns
+    bool_columns = bool_columns.difference(to_convert)
+    return data.astype(dict.fromkeys(bool_columns, int))
