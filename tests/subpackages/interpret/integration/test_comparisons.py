@@ -23,6 +23,110 @@ def test_deprecated_contrast(function, mtcars_fixture):
 
 class TestComparisons:
 
+    @pytest.mark.parametrize(
+        "operation, mean_comparison, comparison_of_means",
+        [
+            ("diff", 0.3, 0.3),
+            ("ratio", 2.05, 13 / 7),
+            ("lift", 1.05, 6 / 7),
+            (lambda a, b: (b / (1 - b)) / (a / (1 - a)), 4, 169 / 49),
+        ],
+        ids=["diff", "ratio", "lift", "custom"],
+    )
+    def test_average_first(
+        self, cancellation_model, operation, mean_comparison, comparison_of_means
+    ):
+        """Compare the two orders on the same customers under each plan."""
+        model, idata = cancellation_model
+        kwargs = dict(wrt={"plan": ["A", "B"]}, comparison=operation, average_by="all")
+
+        default = comparisons(model, idata, **kwargs)
+        first = comparisons(model, idata, **kwargs, average_first=True)
+
+        assert default.summary.estimate.item() == pytest.approx(mean_comparison)
+        assert first.summary.estimate.item() == pytest.approx(comparison_of_means)
+
+    def test_average_first_requires_groups(self, mtcars_fixture):
+        """Require the user to choose the rows to average."""
+        model, idata = mtcars_fixture
+
+        with pytest.raises(ValueError, match='average_by="all"'):
+            comparisons(model, idata, "hp", average_first=True)
+
+    def test_transform_comparison(self, cancellation_model):
+        """Apply the log to individual ratios or to the ratio of the means."""
+        model, idata = cancellation_model
+        kwargs = dict(
+            wrt="plan", comparison="ratio", average_by="all", transforms={"cancel": np.log}
+        )
+
+        default = comparisons(model, idata, **kwargs)
+        first = comparisons(model, idata, **kwargs, average_first=True)
+
+        assert default.summary.estimate.iloc[0] == pytest.approx(np.log(2))
+        assert first.summary.estimate.iloc[0] == pytest.approx(np.log(13 / 7))
+
+    @pytest.mark.parametrize("average_first", [False, True])
+    def test_grouped_pairs(self, cancellation_model, average_first):
+        """Pair interleaved customers by position and summarize each region within draws."""
+        model, idata = cancellation_model
+        idata.posterior["region"].values[...] = 0.5
+        idata.posterior["x"].values[...] = np.linspace(-1, 2, 20).reshape(2, 10)
+        wrt = {"plan": ["C", "A", "B"]}
+
+        result = comparisons(
+            model,
+            idata,
+            wrt,
+            comparison="ratio",
+            average_by="region",
+            average_first=average_first,
+            prob=0.9,
+        )
+
+        assert result.summary.value.tolist() == ["C_vs_A"] * 2 + ["C_vs_B"] * 2 + ["A_vs_B"] * 2
+        assert result.summary.region.tolist() == ["north", "south"] * 3
+        draws = result.draws.moments["mean"]
+        for _, row in result.summary.iterrows():
+            reference, alternative = row.value.split("_vs_")
+            region = result.draws.data["region"] == row.region
+            plan = result.draws.data["plan"]
+            a = draws.isel(__obs__=region & (plan == reference)).assign_coords(__obs__=[0, 1])
+            b = draws.isel(__obs__=region & (plan == alternative)).assign_coords(__obs__=[0, 1])
+            if average_first:
+                ratio = b.mean("__obs__") / a.mean("__obs__")
+            else:
+                ratio = (b / a).mean("__obs__")
+            expected = summarize_draws(ratio, 0.9)
+            observed = row[["estimate", "lower_5.0%", "upper_95.0%"]].astype(float)
+            np.testing.assert_allclose(observed, expected)
+
+    @pytest.mark.parametrize("average_first", [False, True])
+    def test_categorical_response_grouped_pairs(self, food_choice, average_first):
+        """Keep the response dimension and grouping columns for each averaged pair."""
+        model, idata = food_choice
+
+        summary = comparisons(
+            model,
+            idata,
+            {"length": [30, 50, 70]},
+            target="p",
+            average_by="sex",
+            average_first=average_first,
+            prob=None,
+        ).summary
+
+        assert summary.columns.tolist() == [
+            "term",
+            "estimate_type",
+            "value",
+            "choice_dim",
+            "sex",
+            "estimate",
+        ]
+        assert len(summary) == 18
+        assert (summary.groupby(["value", "sex"])["choice_dim"].nunique() == 3).all()
+
     def test_categorical_response_multiple_comparison_summary(self, food_choice):
         """Keep all three response categories for every pairwise contrast and sex."""
         model, idata = food_choice
@@ -60,6 +164,23 @@ class TestComparisons:
 
 
 class TestPlotComparisons:
+
+    def test_plot_comparison_of_means(self, cancellation_model):
+        """Plot the ratio of means across all customers for each pair."""
+        model, idata = cancellation_model
+
+        expected = comparisons(model, idata, "plan", None, "all", True, comparison="ratio").summary
+        figure = plot_comparisons(
+            model, idata, "plan", None, "all", True, comparison="ratio", prob=None
+        )
+
+        axis = figure.axes[0]
+        assert [label.get_text() for label in axis.get_xticklabels()] == [
+            "A vs B",
+            "A vs C",
+            "B vs C",
+        ]
+        np.testing.assert_allclose(axis.collections[0].get_offsets()[:, 1], expected.estimate)
 
     def test_direction(self, mtcars_fixture):
         """Show the reference first in the summary and the plot."""

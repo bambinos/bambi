@@ -59,6 +59,23 @@ def test_prior_comparisons_and_slopes(prior_model):
     np.testing.assert_allclose(slopes.summary.estimate, expected)
 
 
+def test_compare_prior_means(prior_model):
+    """Compare prior predictions after averaging over a common grid of groups."""
+    model, idata = prior_model
+
+    result = bmb.interpret.comparisons(
+        model,
+        idata,
+        {"x": [2.0, 0.0]},
+        conditional="g",
+        group="prior",
+        average_by="all",
+        average_first=True,
+    )
+
+    assert result.summary.estimate.item() == pytest.approx(-2 * idata.prior["x"].mean().item())
+
+
 def test_select_group(prior_model):
     """Selecting the prior preserves the posterior used by default."""
     model, idata = prior_model

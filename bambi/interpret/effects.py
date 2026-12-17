@@ -154,6 +154,8 @@ def compare(
     target: str,
     group: str,
     comparison_fn: Callable,
+    context_data: DataFrame | None = None,
+    average_by: str | list[str] | None = None,
 ) -> dict[str, DataArray]:
     """Compare samples in a DataTree group given a `ComparisonVariable`.
 
@@ -169,6 +171,10 @@ def compare(
         The name of the group to compare (e.g., 'posterior', 'predictions').
     comparison_fn : Callable
         The comparison function to apply to pairs of draws (e.g., difference, ratio).
+    context_data : DataFrame or None
+        Rows shared by all values of the focal variable.
+    average_by : str, list[str], or None
+        Groups to average within before comparing predictions.
 
     Returns
     -------
@@ -176,6 +182,7 @@ def compare(
         A dictionary mapping comparison labels (e.g., "1_vs_2") to DataArrays
         containing the comparison results.
     """
+    # Filter draws for each contrast value.
     filter_fn = partial(
         filter_draws,
         idata=idata,
@@ -183,12 +190,17 @@ def compare(
         target=target,
         variable=contrast.variable,
     )
-
-    # Apply filter_draws over all contrast variable values
     filtered_draws = list(map(filter_fn, contrast.variable))
-    # Generate unique pairs for each draw
+
+    # Average predictions for each value before forming pairs, if requested.
+    if average_by is not None:
+        for i, draws in enumerate(filtered_draws):
+            filtered_draws[i], _ = _average_draws(draws, context_data, average_by)
+
+    # Generate unique pairs in the order supplied by the user.
     paired_draws = combinations(enumerate(filtered_draws), r=2)
-    # Apply a comparison function to each pair
+
+    # Apply the comparison function to each pair.
     res = {
         f"{contrast.variable[i]}_vs_{contrast.variable[j]}": comparison_fn(a, b)
         for (i, a), (j, b) in paired_draws
@@ -739,6 +751,7 @@ def comparisons(
     wrt: str | dict[str, ConditionalValues] | None = None,
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list[str] | None = None,
+    average_first: bool = False,
     target: str = "mean",
     comparison: Callable[[DataArray, DataArray], DataArray] | str = "diff",
     use_hdi: bool = True,
@@ -765,6 +778,12 @@ def comparisons(
         Variables to condition on for comparisons.
     average_by : str, list[str], or None
         Variables to average comparisons over.
+    average_first : bool
+        If `False` (default), compare individual predictions across values of
+        `wrt` and then average the comparisons.
+        If `True`, average the predictions for each value of `wrt` and then compare the averages.
+        In both cases, averaging is performed within each draw over the observations specified
+        by `average_by`. Setting `average_first=True` requires `average_by`.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
         or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
@@ -781,7 +800,8 @@ def comparisons(
         arviz rcParams. When a list is provided, multiple nested intervals are computed.
         Pass None to omit credible intervals.
     transforms : dict or None
-        Dictionary of transformations to apply to comparisons.
+        Transform each comparison before averaging it.
+        With `average_first=True`, transform the comparison of the averages.
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
@@ -823,6 +843,9 @@ def comparisons(
 
     prob = validate_prob(prob)
 
+    if average_first and average_by is None:
+        raise ValueError('With average_first=True, set average_by="all" or specify a column.')
+
     comparison_fn = get_comparison_func(comparison)
     con = ComparisonVariable.from_param(model.data, wrt)
 
@@ -838,41 +861,53 @@ def comparisons(
         )
     )
 
+    # Every value of `wrt` uses the same rows of the other covariates.
+    context_rows = preds_data[con.variable.name] == con.variable.iloc[0]
+    context_data = preds_data.loc[context_rows, context_columns]
+
     compared_draws = compare(
         compare_idata,
         con,
         var,
         pred_group,
         comparison_fn,
+        context_data=context_data,
+        average_by=average_by if average_first else None,
     )
 
-    context_rows = preds_data[con.variable.name] == con.variable.iloc[0]
-    context_data = preds_data.loc[context_rows, context_columns]
-
-    # Average within each draw (if requested), then compute mean and uncertainty over (chain, draw)
-    summary_draws = {}
     summary_data = context_data
-    for k, v in compared_draws.items():
-        v = response_transform(v)
+    if average_first:
+        # Match the group order used by `_average_draws` inside `compare`.
+        if average_by == "all":
+            summary_data = pd.DataFrame(index=[0])
+        else:
+            grouped = context_data.groupby(average_by, observed=True)
+            summary_data = grouped.size().index.to_frame(index=False)
+
+    summaries = []
+    for pair, draws in compared_draws.items():
+        # Transform the comparison before averaging it across rows, if still needed.
+        draws = response_transform(draws)
+        if average_by is not None and not average_first:
+            draws, summary_data = _average_draws(draws, context_data, average_by)
+
+        stats = get_summary_stats(draws, prob, use_hdi)
+        summary = _join_prediction_data(summary_data, stats)
+
+        # In grouped summaries, show the pair and response dimensions before the group columns.
         if average_by is not None:
-            v, summary_data = _average_draws(v, context_data, average_by)
-        summary_draws[k] = get_summary_stats(v, prob, use_hdi)
-    # Comparison column name corresponds to the contrast values being compared (e.g., 1_vs_4)
-    comparison_df = (
-        pd.concat(summary_draws, names=["comparison", "index"])
-        .reset_index(level=0)
-        .sort_index(kind="stable")
-        .reset_index(drop=True)
-    )
+            for column in reversed(_extract_dim_columns(stats, [])):
+                summary.insert(0, column, summary.pop(column))
+            summary.insert(0, "value", pair)
+        else:
+            summary.insert(len(context_columns), "value", pair)
+        summaries.append(summary)
 
-    summary_df = _join_prediction_data(summary_data, comparison_df)
-
-    summary_df = summary_df.rename(columns={"comparison": "value"})
-    summary_df = aggregate(
-        data=summary_df,
-        by=average_by,
-        preserve=["value", *_extract_dim_columns(comparison_df, [])],
-    )
+    summary_df = pd.concat(summaries)
+    if average_by is None:
+        # Keep each row's comparisons together in the order the pairs were generated.
+        summary_df = summary_df.sort_index(kind="stable")
+    summary_df = summary_df.reset_index(drop=True)
 
     # Add summary metadata
     estimate_type = comparison if isinstance(comparison, str) else comparison.__name__
@@ -888,6 +923,7 @@ def plot_comparisons(
     wrt: str | dict[str, ConditionalValues] | None = None,
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list | None = None,
+    average_first: bool = False,
     target: str = "mean",
     comparison: Callable[[DataArray, DataArray], DataArray] | str = "diff",
     use_hdi: bool = True,
@@ -917,6 +953,12 @@ def plot_comparisons(
         Variables to condition on for comparisons.
     average_by : str or list or None
         Variables to average comparisons over.
+    average_first : bool
+        If `False` (default), compare individual predictions across values of
+        `wrt` and then average the comparisons.
+        If `True`, average the predictions for each value of `wrt` and then compare the averages.
+        In both cases, averaging is performed within each draw over the observations specified
+        by `average_by`. Setting `average_first=True` requires `average_by`.
     target : str
         Which quantity to extract. `"mean"` (default) or `"variance"` for the conditional mean
         or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
@@ -932,7 +974,8 @@ def plot_comparisons(
         arviz rcParams. When a list is provided, nested bands with decreasing opacity
         are drawn. Pass None to omit bands.
     transforms : dict or None
-        Dictionary of transformations to apply to comparisons.
+        Transform each comparison before averaging it.
+        With `average_first=True`, transform the comparison of the averages.
     sample_new_groups : bool or None
         Deprecated and has no effect. Bambi automatically determines how to predict for new
         groups based on the type of group. Default is None.
@@ -980,6 +1023,7 @@ def plot_comparisons(
         model=model,
         idata=idata,
         wrt=wrt,
+        average_first=average_first,
         conditional=conditional,
         average_by=average_by,
         target=target,
