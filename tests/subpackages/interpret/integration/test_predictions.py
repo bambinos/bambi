@@ -110,7 +110,7 @@ class TestPredictions:
         """Report normalized probabilities for all categories at every predictor value."""
         model, idata = food_choice
 
-        result = predictions(model, idata, conditional={"length": [30.0, 50.0, 70.0]})
+        result = predictions(model, idata, conditional={"length": [30.0, 50.0, 70.0]}, target="p")
         summary = result.summary
 
         assert len(summary) == 9
@@ -129,7 +129,7 @@ class TestPredictions:
         model = bmb.Model("flower ~ upper_body", data, family="categorical")
         idata = model.fit(draws=5, chains=2, random_seed=42)
 
-        summary = predictions(model, idata, average_by="upper_body", prob=None).summary
+        summary = predictions(model, idata, average_by="upper_body", target="p", prob=None).summary
 
         assert len(summary) == 6
         grouped = summary.groupby("upper_body", observed=True)
@@ -311,7 +311,7 @@ class TestPlotPredictions:
     def test_categorical_response(self, food_choice, covariates):
         """Render category-specific effects for a categorical response."""
         model, idata = food_choice
-        result = plot_predictions(model, idata, covariates)
+        result = plot_predictions(model, idata, covariates, target="p")
         assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(
@@ -324,7 +324,7 @@ class TestPlotPredictions:
         if group is not None:
             subplot_kwargs = {"main": "length", "group": group}
 
-        figure = plot_predictions(model, idata, "length", subplot_kwargs=subplot_kwargs)
+        figure = plot_predictions(model, idata, "length", target="p", subplot_kwargs=subplot_kwargs)
 
         assert figure.legends[0].get_title().get_text() == label
 

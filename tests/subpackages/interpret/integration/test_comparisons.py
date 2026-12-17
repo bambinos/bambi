@@ -17,6 +17,7 @@ class TestComparisons:
             idata,
             contrast={"length": [30.0, 50.0, 70.0]},
             conditional={"sex": ["male", "female"]},
+            target="p",
         )
         summary = result.summary
 
@@ -160,7 +161,7 @@ class TestPlotComparisons:
     def test_categorical_response(self, food_choice, contrast, conditional):
         """Render category-specific effects for a categorical response."""
         model, idata = food_choice
-        result = plot_comparisons(model, idata, contrast, conditional)
+        result = plot_comparisons(model, idata, contrast, conditional, target="p")
         assert isinstance(result, Figure)
 
     @pytest.mark.parametrize(

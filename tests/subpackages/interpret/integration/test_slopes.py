@@ -152,7 +152,7 @@ class TestPlotSlopes:
         """Render category-specific effects for a categorical response."""
         model, idata = food_choice
         # Only numeric wrt is supported
-        result = plot_slopes(model, idata, "length", "sex")
+        result = plot_slopes(model, idata, "length", "sex", target="p")
         assert isinstance(result, Figure)
 
     def test_target_response(self, mtcars_fixture):
