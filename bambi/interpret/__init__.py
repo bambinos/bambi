@@ -1,3 +1,4 @@
+from bambi.interpret.contrasts import contrast
 from bambi.interpret.effects import (
     Result,
     comparisons,
@@ -10,6 +11,7 @@ from bambi.interpret.effects import (
 
 __all__ = [
     "comparisons",
+    "contrast",
     "predictions",
     "slopes",
     "plot_comparisons",

@@ -361,7 +361,7 @@ class SlopeVariable:
 
 
 class Result(NamedTuple):
-    """The result of a prediction, comparison, or slope computation.
+    """The result of a prediction, comparison, slope, or contrast computation.
 
     `summary` contains one row per estimate. In addition to the original predictions,
     `draws.estimates["estimate"]` holds the final draws after any transformations
