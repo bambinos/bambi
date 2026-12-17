@@ -29,9 +29,10 @@ class TestComparisons:
             ("diff", 0.3, 0.3),
             ("ratio", 2.05, 13 / 7),
             ("lift", 1.05, 6 / 7),
+            ("odds_ratio", 4, 169 / 49),
             (lambda a, b: (b / (1 - b)) / (a / (1 - a)), 4, 169 / 49),
         ],
-        ids=["diff", "ratio", "lift", "custom"],
+        ids=["diff", "ratio", "lift", "odds_ratio", "custom"],
     )
     def test_average_first(
         self, cancellation_model, operation, mean_comparison, comparison_of_means
@@ -45,6 +46,17 @@ class TestComparisons:
 
         assert default.summary.estimate.item() == pytest.approx(mean_comparison)
         assert first.summary.estimate.item() == pytest.approx(comparison_of_means)
+
+    @pytest.mark.parametrize("operation", ["ratio", "odds_ratio"])
+    def test_reverse_reference(self, cancellation_model, operation):
+        """Reverse the ratio of averages while keeping cancellation as the event."""
+        model, idata = cancellation_model
+        kwargs = dict(comparison=operation, average_by="all", average_first=True)
+
+        forward = comparisons(model, idata, {"plan": ["A", "B"]}, **kwargs)
+        reverse = comparisons(model, idata, {"plan": ["B", "A"]}, **kwargs)
+
+        assert reverse.summary.estimate.item() == pytest.approx(1 / forward.summary.estimate.item())
 
     def test_average_first_requires_groups(self, mtcars_fixture):
         """Require the user to choose the rows to average."""

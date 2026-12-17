@@ -57,10 +57,29 @@ def lift(reference: DataArray, contrast: DataArray) -> DataArray:
     return (contrast - reference) / reference
 
 
+def odds_ratio(reference: DataArray, contrast: DataArray) -> DataArray:
+    """Compute the ratio of the odds under the alternative to the odds under the reference.
+
+    Parameters
+    ----------
+    reference : DataArray
+        Probability of the event under the reference.
+    contrast : DataArray
+        Probability of the same event under the alternative.
+
+    Returns
+    -------
+    DataArray
+        The odds ratio `(contrast / (1 - contrast)) / (reference / (1 - reference))`.
+    """
+    return (contrast / (1 - contrast)) / (reference / (1 - reference))
+
+
 COMPARISON_TYPES: dict[str, ComparisonFunc] = {
     "diff": diff,
     "ratio": ratio,
     "lift": lift,
+    "odds_ratio": odds_ratio,
 }
 
 
@@ -70,7 +89,7 @@ def get_comparison_func(comparison: str | ComparisonFunc) -> ComparisonFunc:
     Parameters
     ----------
     comparison : str or ComparisonFunc
-        Either a string name from the registry ("diff", "ratio", "lift")
+        Either a string name from the registry ("diff", "ratio", "lift", "odds_ratio")
         or a custom callable with signature (reference, contrast) -> result.
 
     Returns

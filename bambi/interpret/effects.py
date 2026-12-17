@@ -791,7 +791,9 @@ def comparisons(
         draws of that component.
     comparison : Callable[[DataArray, DataArray], DataArray] or str
         Comparison function or string name. Built-in options: "diff" (difference),
-        "ratio" (ratio), "lift" (relative difference). Default is "diff".
+        "ratio" (ratio), "lift" (relative difference), "odds_ratio" (ratio of odds).
+        Default is "diff". Both "ratio" and "lift" require a nonzero reference.
+        Use "odds_ratio" with probabilities strictly between 0 and 1.
         Custom functions should accept (reference, contrast) DataArrays and return a DataArray.
     use_hdi : bool
         Whether to use highest density interval. Default is True.
@@ -966,7 +968,9 @@ def plot_comparisons(
         draws of that component.
     comparison : Callable[[DataArray, DataArray], DataArray] or str
         Comparison function or string name. Built-in options: "diff" (difference),
-        "ratio" (ratio), "lift" (relative difference). Default is "diff".
+        "ratio" (ratio), "lift" (relative difference), "odds_ratio" (ratio of odds).
+        Default is "diff". Both "ratio" and "lift" require a nonzero reference.
+        Use "odds_ratio" with probabilities strictly between 0 and 1.
     use_hdi : bool
         Whether to use highest density interval. Default is True.
     prob : float or list[float] or None
