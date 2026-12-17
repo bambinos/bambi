@@ -65,7 +65,10 @@ class TestPredictions:
         idata = model.fit(chains=2)
 
         result = predictions(model, idata, conditional="x")
+        probability = predictions(model, idata, conditional="x", target="p")
+
         assert "n" not in result.summary
+        np.testing.assert_allclose(result.summary.estimate, 62 * probability.summary.estimate)
 
     def test_equal_tailed_intervals(self, mtcars_fixture):
         """Compute each requested equal-tailed interval for each prediction."""
@@ -74,7 +77,7 @@ class TestPredictions:
         result = predictions(model, idata, {"hp": [100, 150]}, prob=[0.5, 0.9], use_hdi=False)
 
         # Each pair of endpoints leaves equal posterior mass in the two tails.
-        mu = result.draws.predictions["mu"].transpose("chain", "draw", "__obs__")
+        mu = result.draws.moments["mean"].transpose("chain", "draw", "__obs__")
         expected = np.quantile(mu, [0.05, 0.25, 0.75, 0.95], axis=(0, 1))
         columns = ["lower_5.0%", "lower_25.0%", "upper_75.0%", "upper_95.0%"]
         np.testing.assert_allclose(result.summary[columns], expected.T)
@@ -87,7 +90,7 @@ class TestPredictions:
         unit = predictions(model, idata, conditional, prob=0.9)
         result = predictions(model, idata, conditional, average_by=average_by, prob=0.9)
 
-        mu = unit.draws.predictions["mu"]
+        mu = unit.draws.moments["mean"]
         by = [] if average_by == "all" else np.atleast_1d(average_by).tolist()
         # Every group in the grid contributes one interval, including the pooled case.
         if by:

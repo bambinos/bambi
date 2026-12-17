@@ -26,11 +26,12 @@ def test_prior_predictions(prior_model):
 
     result = bmb.interpret.predictions(model, idata, conditional=grid, group="prior")
 
-    mu = result.draws.predictions["mu"]
+    mu = result.draws.moments["mean"]
     np.testing.assert_allclose(mu[..., 0], intercept)
     np.testing.assert_allclose(mu[..., 1], intercept + 2 * prior["x"])
+    np.testing.assert_allclose(result.draws.moments["variance"][..., 0], prior["sigma"] ** 2)
     assert "posterior" not in result.draws
-    assert "posterior" not in idata and "predictions" not in idata
+    assert "posterior" not in idata and "moments" not in idata
 
 
 def test_prior_predictive_plot(prior_model):
@@ -68,7 +69,7 @@ def test_select_group(prior_model):
     prior = bmb.interpret.predictions(model, idata, group="prior")
 
     np.testing.assert_allclose(default.summary.estimate, 0)
-    assert prior.draws.predictions.sizes["draw"] == idata.prior.sizes["draw"]
+    assert prior.draws.moments.sizes["draw"] == idata.prior.sizes["draw"]
     assert prior.draws.posterior.dataset.identical(posterior)
     assert idata.posterior.dataset.identical(posterior)
 
