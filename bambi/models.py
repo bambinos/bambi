@@ -1846,8 +1846,10 @@ def prepare_data(
         raise ValueError("'data' does not contain any complete observation.")
 
     # Boolean columns enter the design as 0/1. Store them as integers.
-    bool_columns = data.select_dtypes(["bool", "boolean"]).columns.difference(to_convert)
-    return data.astype({col: "Int64" if data[col].hasnans else int for col in bool_columns})
+    bool_columns = data[columns].select_dtypes(["bool", "boolean"]).columns
+    bool_columns = bool_columns.difference(to_convert)
+
+    return data.astype(dict.fromkeys(bool_columns, int))
 
 
 def make_priors_summary(parameter: Conditional, width=96) -> str:
