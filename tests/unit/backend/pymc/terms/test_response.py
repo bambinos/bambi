@@ -114,8 +114,8 @@ def test_build_competing_risks_response(make_response):
         + survival_b.logpdf(3)
     )
     np.testing.assert_allclose(model.compile_logp()({}), expected)
-    np.testing.assert_array_equal(model["event_data"].get_value(), [0, 1, 0])
-    np.testing.assert_array_equal(model["cause_data"].get_value(), [1, 0, 2])
+    np.testing.assert_array_equal(model["y__status_data"].get_value(), [0, 1, 0])
+    np.testing.assert_array_equal(model["y__cause_data"].get_value(), [1, 0, 2])
 
 
 def test_competing_risks_prediction_variables_and_conditional_intervention(make_response):
@@ -172,9 +172,9 @@ def test_untruncate_response_for_prediction(make_response, family, parameters, r
         build_response_term(term, parameters, get_builtin_family(family), model)
     untruncated = replace_response_variables(term, model, "response")
     np.testing.assert_allclose(untruncated.compile_logp()({}), reference.logpdf([1, 2, 3]).sum())
-    assert "lower_data" not in untruncated.named_vars
-    assert "upper_data" not in untruncated.named_vars
-    assert "lower_data" in model.named_vars
+    assert "y__lb_data" not in untruncated.named_vars
+    assert "y__ub_data" not in untruncated.named_vars
+    assert "y__lb_data" in model.named_vars
     assert replace_response_variables(term, model, "response_conditional") is model
 
 
@@ -185,11 +185,11 @@ def test_censored_new_data(make_response, response_data):
     new = response_data.iloc[[1, 2]]
     actual = build_new_response_data(term, new, family, "log_likelihood")
     np.testing.assert_array_equal(actual["y_data"], [2, 3])
-    np.testing.assert_array_equal(actual["status_data"], [1, -1])
+    np.testing.assert_array_equal(actual["y__status_data"], [1, -1])
 
     prediction = build_new_response_data(term, new[["weight"]], family, "prediction", "response")
     np.testing.assert_array_equal(prediction["y_data"], [1, 1])
-    np.testing.assert_array_equal(prediction["status_data"], [0, 0])
+    np.testing.assert_array_equal(prediction["y__status_data"], [0, 0])
     with pytest.raises(ValueError, match="require both"):
         build_new_response_data(term, new[["y"]], family, "prediction", "response_conditional")
 
@@ -201,8 +201,8 @@ def test_truncated_new_data(make_response, response_data):
     new = response_data.iloc[[1, 2]]
     actual = build_new_response_data(term, new, family, "log_likelihood")
     np.testing.assert_array_equal(actual["y_data"], [2, 3])
-    np.testing.assert_array_equal(actual["lower_data"], [0, 1])
-    np.testing.assert_array_equal(actual["upper_data"], [5, 6])
+    np.testing.assert_array_equal(actual["y__lb_data"], [0, 1])
+    np.testing.assert_array_equal(actual["y__ub_data"], [5, 6])
     with pytest.raises(ValueError, match="requires bound variables"):
         build_new_response_data(term, new[["y"]], family, "log_likelihood")
     actual = build_new_response_data(term, new[["y"]], family, "prediction", "response")
@@ -217,9 +217,9 @@ def test_weighted_new_data(make_response, response_data):
     new = response_data.iloc[[1, 2]]
     actual = build_new_response_data(term, new, family, "log_likelihood")
     np.testing.assert_array_equal(actual["y_data"], [2, 3])
-    np.testing.assert_array_equal(actual["weight_data"], [1, 2])
+    np.testing.assert_array_equal(actual["y__weights_data"], [1, 2])
     actual = build_new_response_data(term, new[["y"]], family, "log_likelihood")
-    np.testing.assert_array_equal(actual["weight_data"], [1, 1])
+    np.testing.assert_array_equal(actual["y__weights_data"], [1, 1])
     with pytest.raises(ValueError, match="'y' must be present"):
         build_new_response_data(term, new[["weight"]], family, "log_likelihood")
 
@@ -231,11 +231,11 @@ def test_binomial_new_data(make_response, response_data):
     new = response_data.iloc[[1, 2]]
     actual = build_new_response_data(term, new, family, "log_likelihood")
     np.testing.assert_array_equal(actual["successes_data"], [2, 3])
-    np.testing.assert_array_equal(actual["trials_data"], [5, 6])
+    np.testing.assert_array_equal(actual["successes__trials_data"], [5, 6])
     with pytest.warns(UserWarning, match="Using n=1"):
         actual = build_new_response_data(term, new[["y"]], family, "prediction", "response_params")
     np.testing.assert_array_equal(actual["successes_data"], [0, 0])
-    np.testing.assert_array_equal(actual["trials_data"], [1, 1])
+    np.testing.assert_array_equal(actual["successes__trials_data"], [1, 1])
     with pytest.raises(ValueError, match="trials"):
         build_new_response_data(term, new[["y"]], family, "prediction", "response")
 
@@ -248,13 +248,13 @@ def test_competing_risks_new_data(make_response, response_data):
     for purpose, kind in [("log_likelihood", None), ("prediction", "response_conditional")]:
         actual = build_new_response_data(term, new, family, purpose, kind)
         np.testing.assert_array_equal(actual["y_data"], [2, 3])
-        np.testing.assert_array_equal(actual["event_data"], [1, 0])
-        np.testing.assert_array_equal(actual["cause_data"], [0, 2])
+        np.testing.assert_array_equal(actual["y__status_data"], [1, 0])
+        np.testing.assert_array_equal(actual["y__cause_data"], [0, 2])
         with pytest.raises(ValueError, match="cause"):
             build_new_response_data(term, new.drop(columns="cause"), family, purpose, kind)
     actual = build_new_response_data(term, new[["weight"]], family, "prediction", "response")
-    np.testing.assert_array_equal(actual["event_data"], [1, 1])
-    np.testing.assert_array_equal(actual["cause_data"], [0, 0])
+    np.testing.assert_array_equal(actual["y__status_data"], [1, 1])
+    np.testing.assert_array_equal(actual["y__cause_data"], [0, 0])
     assert get_response_prediction_names(term, "time_and_cause") == ["y_time", "y_cause"]
 
 
@@ -265,10 +265,10 @@ def test_counts_new_data(make_response, response_data):
     new = response_data.iloc[[1, 2]]
     actual = build_new_response_data(term, new, family, "log_likelihood")
     np.testing.assert_array_equal(actual[term.label + "_data"], [[2, 3], [3, 3]])
-    np.testing.assert_array_equal(actual["trials_data"], [5, 6])
+    np.testing.assert_array_equal(actual["y1_y2__n_data"], [5, 6])
     actual = build_new_response_data(term, new[["trials"]], family, "prediction")
     np.testing.assert_array_equal(actual[term.label + "_data"], [[0, 0], [0, 0]])
-    np.testing.assert_array_equal(actual["trials_data"], [5, 6])
+    np.testing.assert_array_equal(actual["y1_y2__n_data"], [5, 6])
     with pytest.raises(ValueError, match="trials"):
         build_new_response_data(term, new[["y1", "y2"]], family, "prediction")
 
@@ -309,7 +309,7 @@ def test_weighted_prediction_defaults_missing_response_and_weights(make_response
     actual = build_new_response_data(term, new_data, family, "prediction")
 
     np.testing.assert_array_equal(actual["y_data"], [1, 1])
-    np.testing.assert_array_equal(actual["weight_data"], [1, 1])
+    np.testing.assert_array_equal(actual["y__weights_data"], [1, 1])
 
 
 def test_counts_prediction_without_n_uses_first_training_total(make_response, response_data):
@@ -378,15 +378,15 @@ def test_custom_response_transform_supplies_default_and_new_trial_counts(
         model.__bambi_attrs__ = {"response_coords_data": {"__obs__": range(3)}}
         build_response_term(term, {"p": 0.3}, family, model)
 
-    np.testing.assert_array_equal(model["n_data"].get_value(), [4, 4, 4])
+    np.testing.assert_array_equal(model["successes__n_data"].get_value(), [4, 4, 4])
     np.testing.assert_allclose(
         model.compile_logp()({}), stats.binom.logpmf([1, 2, 3], 4, 0.3).sum()
     )
     prediction = build_new_response_data(term, new_data.assign(n=[5, 6]), family, "prediction")
     likelihood = build_new_response_data(term, new_data, family, "log_likelihood")
 
-    np.testing.assert_array_equal(prediction["n_data"], [5, 6])
-    np.testing.assert_array_equal(likelihood["n_data"], [4, 4])
+    np.testing.assert_array_equal(prediction["successes__n_data"], [5, 6])
+    np.testing.assert_array_equal(likelihood["successes__n_data"], [4, 4])
     np.testing.assert_array_equal(likelihood["successes_data"], [2, 3])
 
 
@@ -415,8 +415,8 @@ def test_constrained_response_recomputes_scalar_bound_expressions(make_response,
     result = build_new_response_data(term, new_data, family, "log_likelihood")
 
     np.testing.assert_array_equal(result["y_data"], [2.0, 3.0])
-    np.testing.assert_array_equal(result["y_lb_data"], [0.5, 0.5])
-    np.testing.assert_array_equal(result["y_ub_data"], [5.5, 5.5])
+    np.testing.assert_array_equal(result["y__lb_data"], [0.5, 0.5])
+    np.testing.assert_array_equal(result["y__ub_data"], [5.5, 5.5])
 
 
 def test_new_response_data_rejects_unknown_purpose(make_response, response_data):

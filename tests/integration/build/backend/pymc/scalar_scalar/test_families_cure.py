@@ -116,7 +116,7 @@ class TestExponentialCensored(ModelComparison):
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
             cure_data = pm.Data("cure_y3_data", z, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
             predictor = reference_predictor("Intercept", 0, 1, x_data, x, slope, center=center)
@@ -275,7 +275,7 @@ class TestGammaCensored(ModelComparison):
         with model:
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
             alpha_data = pm.Data("alpha_y3_data", z, dims="__obs__")
             cure_data = pm.Data("cure_cat4_data", contrasts, dims=("__obs__", dim))
 
@@ -438,7 +438,7 @@ class TestLogNormalCensored(ModelComparison):
         with model:
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
             sigma_data = pm.Data("sigma_y3_data", z, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
@@ -549,7 +549,7 @@ class TestLogLogisticCensored(ModelComparison):
         with model:
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
             cure_data = pm.Data("cure_y3_data", z, dims="__obs__")
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
@@ -663,7 +663,7 @@ class TestWeibullCensored(ModelComparison):
         with model:
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
             alpha_data = pm.Data("alpha_y3_data", z, dims="__obs__")
             cure_data = pm.Data("cure_y3_data", z, dims="__obs__")
 
@@ -784,7 +784,7 @@ class TestWeibullPHCensored(ModelComparison):
         with model:
             observed = pm.Data("y1_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
+            status_data = pm.Data("y1__status_data", status, dims="__obs__")
             cure_data = pm.Data("cure_y3_data", z, dims="__obs__")
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
