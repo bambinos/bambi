@@ -59,6 +59,52 @@ def distributional_fixture(mock_pymc_sample):
 
 class TestPredictions:
 
+    def test_average_scale(self, cancellation_model):
+        """Average probabilities or logits and return both results as probabilities."""
+        model, idata = cancellation_model
+        grid = {"plan": ["A"], "x": [0, 1]}
+        kwargs = dict(conditional=grid, target="p", average_by="all")
+
+        response = predictions(model, idata, **kwargs)
+        link = predictions(model, idata, **kwargs, average_scale="link")
+        transformed = predictions(
+            model, idata, **kwargs, average_scale="link", transforms={"cancel": np.square}
+        )
+
+        assert response.summary.estimate.item() == pytest.approx(0.35)
+        assert link.summary.estimate.item() == pytest.approx(1 / 3)
+        assert transformed.summary.estimate.item() == pytest.approx(1 / 9)
+        np.testing.assert_allclose(link.draws.predictions["p"], response.draws.predictions["p"])
+
+    @pytest.mark.parametrize("target", ["mean", "variance", "cancel"])
+    def test_link_requires_parameter(self, cancellation_model, target):
+        """Require a named parameter for link averaging even when p equals the mean."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="parameter with a link"):
+            predictions(model, idata, target=target, average_by="all", average_scale="link")
+
+    def test_link_requires_average_by(self, cancellation_model):
+        """Require a population for averaging on the link scale."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="average_by"):
+            predictions(model, idata, target="p", average_scale="link")
+
+    def test_unsupported_average_scale(self, cancellation_model):
+        """Identify the supported averaging scales."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="response.*link"):
+            predictions(model, idata, target="p", average_by="all", average_scale="log")
+
+    def test_unavailable_forward_link(self, food_choice):
+        """Let the family report that softmax has no forward link."""
+        model, idata = food_choice
+
+        with pytest.raises(NotImplementedError, match="link not implemented"):
+            predictions(model, idata, target="p", average_by="all", average_scale="link")
+
     def test_regional_profiles_and_observed_averages(self, mock_pymc_sample):
         """Distinguish predictions at the overall mean from averages over observed rows."""
         data = pd.DataFrame(
@@ -174,6 +220,24 @@ class TestPredictions:
 
 
 class TestPlotPredictions:
+
+    def test_plot_link_averages(self, cancellation_model):
+        """Show the inverse logit of each plan's mean logit."""
+        model, idata = cancellation_model
+
+        figure = plot_predictions(
+            model,
+            idata,
+            conditional={"plan": ["A", "B"], "x": [0, 1]},
+            average_by="plan",
+            target="p",
+            average_scale="link",
+            prob=None,
+        )
+
+        np.testing.assert_allclose(
+            figure.axes[0].collections[0].get_offsets()[:, 1], [1 / 3, 2 / 3]
+        )
 
     @pytest.mark.parametrize(
         "covariates",

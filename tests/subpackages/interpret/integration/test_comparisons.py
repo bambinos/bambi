@@ -58,6 +58,22 @@ class TestComparisons:
 
         assert reverse.summary.estimate.item() == pytest.approx(1 / forward.summary.estimate.item())
 
+    def test_link_requires_average_first(self, cancellation_model):
+        """Keep the parameter link from being applied to individual comparisons."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="average_first=True"):
+            comparisons(model, idata, "plan", target="p", average_by="all", average_scale="link")
+
+    def test_link_requires_parameter(self, cancellation_model):
+        """Reject a link on the response mean when comparing averages."""
+        model, idata = cancellation_model
+
+        with pytest.raises(ValueError, match="parameter with a link"):
+            comparisons(
+                model, idata, "plan", average_by="all", average_first=True, average_scale="link"
+            )
+
     def test_average_first_requires_groups(self, mtcars_fixture):
         """Require the user to choose the rows to average."""
         model, idata = mtcars_fixture
@@ -176,6 +192,27 @@ class TestComparisons:
 
 
 class TestPlotComparisons:
+
+    def test_compare_link_averages(self, cancellation_model):
+        """Compare probabilities after applying the inverse link in each region."""
+        model, idata = cancellation_model
+        kwargs = dict(
+            wrt={"plan": ["A", "B"]},
+            target="p",
+            average_by="region",
+            comparison="ratio",
+            average_first=True,
+            average_scale="link",
+            prob=None,
+        )
+
+        summary = comparisons(model, idata, **kwargs).summary
+        figure = plot_comparisons(model, idata, **kwargs)
+
+        np.testing.assert_allclose(summary.estimate, [2, 2])
+        np.testing.assert_allclose(
+            figure.axes[0].collections[0].get_offsets()[:, 1], summary.estimate
+        )
 
     def test_plot_comparison_of_means(self, cancellation_model):
         """Plot the ratio of means across all customers for each pair."""

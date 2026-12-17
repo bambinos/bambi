@@ -18,6 +18,18 @@ def lognormal(mock_pymc_sample):
     return model, idata
 
 
+def test_link_average_with_alias(lognormal):
+    """Use the log link of sigma and keep the alias in the original prediction draws."""
+    model, idata = lognormal
+
+    result = interpret.predictions(
+        model, idata, target="sigma", average_by="all", average_scale="link"
+    )
+
+    assert result.summary.estimate.item() == pytest.approx(np.sqrt(0.5))
+    np.testing.assert_allclose(result.draws.predictions["scale"][0, 0], [1.0, 0.5, 1.0, 0.5])
+
+
 def test_default_mean_and_variance(lognormal, mocker):
     """Compute both response moments in one prediction and preserve the input draws."""
     model, idata = lognormal
