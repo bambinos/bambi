@@ -102,6 +102,7 @@ reference:
     - title: Interpretations
       contents:
         - interpret.comparisons
+        - interpret.contrast
         - interpret.predictions
         - interpret.slopes
     - title: Data
