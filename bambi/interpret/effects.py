@@ -1,5 +1,4 @@
 import warnings
-from functools import partial
 from itertools import combinations
 from typing import Any, Callable
 
@@ -49,39 +48,28 @@ def _warn_deprecated_sample_new_groups(sample_new_groups: bool | None) -> None:
         )
 
 
-def _determine_plot_vars(
+def _prepare_plot_data(
+    summary: DataFrame,
     conditional: str | list[str] | dict[str, ConditionalValues] | None,
     average_by: str | list[str] | None,
-    model_data: DataFrame,
-) -> list[str]:
-    """Determine which variables to plot based on conditional and average_by parameters.
+) -> tuple[DataFrame, list[str]]:
+    """Select plot variables and give response dimensions their original names."""
+    variables = conditional if average_by is None else average_by
+    if average_by == "all" or variables is None:
+        names = []
+    elif isinstance(variables, str):
+        names = [variables]
+    else:
+        names = list(variables)
 
-    Parameters
-    ----------
-    conditional : str, list[str], dict[str, ConditionalValues], or None
-        User-specified conditional variables.
-    average_by : str, list, or None
-        Variables to average over.
-    model_data : DataFrame
-        Model data used to parse conditional variables.
+    # Plot `choice_dim` as `choice`, for example, but keep the original column
+    # available for explicit subplot assignments.
+    for column in _extract_dim_columns(summary, names):
+        name = column.replace("_dim", "")
+        names.append(name)
+        summary[name] = summary[column]
 
-    Returns
-    -------
-    list[str]
-        Variable names to use for plotting configuration.
-    """
-    cond = ConditionalVariables.from_param(model_data, conditional)
-    provided_var_names = [var.name for var in cond.variables]
-
-    match average_by:
-        case None:
-            return provided_var_names
-        case "all":
-            return []
-        case str():
-            return [average_by]
-        case list():
-            return list(average_by)
+    return summary, names
 
 
 def _extract_dim_columns(summary_df: DataFrame, var_names: list[str]) -> list[str]:
@@ -102,15 +90,7 @@ def _extract_dim_columns(summary_df: DataFrame, var_names: list[str]) -> list[st
     list[str]
         Dimension column names found in the summary.
     """
-    metadata_cols = ["term", "estimate_type", "value"]
-
-    dim_cols = [
-        col
-        for col in summary_df.columns
-        if "_dim" in col.lower() and col not in metadata_cols and col not in var_names
-    ]
-
-    return dim_cols
+    return [col for col in summary_df.columns if "_dim" in col.lower() and col not in var_names]
 
 
 def filter_draws(
@@ -136,18 +116,16 @@ def filter_draws(
     DataArray
         An xarray DataArray containing the filtered draws.
     """
-    coordinate_name = list(idata["data"].coords)[0]
-    data_group = as_dataset(idata["data"])
+    data = as_dataset(idata["data"])
+    column = data[variable.name]
+    dimension = column.dims[0]
+    positions = np.flatnonzero(column == val)
+    draws = as_dataset(idata[group])[target].isel({dimension: positions})
 
-    # Get indices where condition is true
-    # np.logical_and.reduce is useful if there are multiple conditions (contrast values)
-    idx = np.where(np.logical_and.reduce([data_group[variable.name] == val]))[0]
-    draws = as_dataset(idata[group]).isel({coordinate_name: idx})[target]
-
-    # In the case of main and or parent parameters (e.g., distributional models)
-    if coordinate_name in draws.coords:
-        new_coords = np.arange(len(idx))
-        draws = draws.assign_coords({coordinate_name: new_coords})
+    # The same profile has a different row label for each value of `wrt`.
+    # Reset the labels so xarray pairs the profiles by position.
+    if dimension in draws.coords:
+        draws = draws.assign_coords({dimension: np.arange(len(positions))})
 
     return draws
 
@@ -189,31 +167,21 @@ def compare(
         A dictionary mapping comparison labels (e.g., "1_vs_2") to DataArrays
         containing the comparison results.
     """
-    # Filter draws for each contrast value.
-    filter_fn = partial(
-        filter_draws,
-        idata=idata,
-        group=group,
-        target=target,
-        variable=contrast.variable,
-    )
-    filtered_draws = list(map(filter_fn, contrast.variable))
+    # Collect the predictions for each value of `wrt` once, even across multiple pairs.
+    predictions_by_value = []
+    for value in contrast.variable:
+        draws = filter_draws(value, idata, group, target, contrast.variable)
+        # With `average_first=True`, average each value's predictions before pairing them.
+        if average_by is not None:
+            draws, _ = _average_draws(draws, context_data, average_by, link)
+        predictions_by_value.append((value, draws))
 
-    # Average predictions for each value before forming pairs, if requested.
-    if average_by is not None:
-        for i, draws in enumerate(filtered_draws):
-            filtered_draws[i], _ = _average_draws(draws, context_data, average_by, link)
+    # Within each pair, the value supplied earlier is the reference.
+    results = {}
+    for (ref, a), (alt, b) in combinations(predictions_by_value, 2):
+        results[f"{ref}_vs_{alt}"] = comparison_fn(a, b)
 
-    # Generate unique pairs in the order supplied by the user.
-    paired_draws = combinations(enumerate(filtered_draws), r=2)
-
-    # Apply the comparison function to each pair.
-    res = {
-        f"{contrast.variable[i]}_vs_{contrast.variable[j]}": comparison_fn(a, b)
-        for (i, a), (j, b) in paired_draws
-    }
-
-    return res
+    return results
 
 
 def create_grid(variables: tuple[pd.Series, ...]) -> DataFrame:
@@ -298,6 +266,12 @@ def _predict(
     if group not in idata:
         raise ValueError(f"'idata' does not contain a '{group}' group.")
 
+    # Use one trial for a binomial prediction unless the count is supplied or fixed.
+    if model.response_term.is_binomial:
+        trials_name = model.response_term.component.get_argument("trials").variable_name
+        if trials_name is not None and trials_name not in data:
+            data[trials_name] = 1
+
     info = resolve_target(model, target)
     result = idata.copy()
     if info.predict_kind == "response_params" and target in model.marginal_parameters:
@@ -341,7 +315,7 @@ def _build_predictions(
     target: str,
     transforms: dict | None,
     group: str,
-) -> tuple[DataTree, DataFrame, list[str], str, str, Callable]:
+) -> tuple[DataTree, DataFrame, TargetInfo, Callable]:
     """Shared prediction pipeline for comparisons and slopes.
 
     Resolves variables, builds the data grid, runs model predictions,
@@ -370,51 +344,37 @@ def _build_predictions(
 
     Returns
     -------
-    tuple
-        (compare_idata, preds_data, context_columns, var_name, group, response_transform)
+    compare_idata : DataTree
+        Predictions and the data used to compute them.
+    context_data : DataFrame
+        Rows of the other covariates shared by all values of the focal variable.
+    target_info : TargetInfo
+        Identifies the group and variable containing the target draws.
+    response_transform : Callable
+        The requested transformation or the identity function.
     """
-    transforms = transforms or {}
-
     cond = ConditionalVariables.from_param(model.data, conditional)
     covariates = model.get_covariates().tolist()
-    defaults = DefaultVariables.from_model(
-        model.data, covariates, cond.names | {focal_variable.name}
-    )
-
-    # Unit level: copy observed data with focal variable substituted
-    if not cond.variables:
-        focal_name = focal_variable.name
-        empirical_data = model.data[covariates].copy()
-        preds_data = pd.concat(
-            [empirical_data.assign(**{focal_name: val}) for val in focal_variable],
-            ignore_index=True,
-        )
-        context_columns = [c for c in covariates if c != focal_name]
-    # Grid level: Cartesian product
+    name = focal_variable.name
+    if cond.variables:
+        # Cross each value of `wrt` with the same prediction grid.
+        defaults = DefaultVariables.from_model(model.data, covariates, cond.names | {name})
+        preds_data = create_grid((focal_variable, *cond.variables, *defaults.variables))
     else:
-        all_vars = (focal_variable, *cond.variables, *defaults.variables)
-        preds_data = create_grid(all_vars)
-        context_columns = [var.name for var in (*cond.variables, *defaults.variables)]
+        # Keep the observed combinations of covariates and replace only `wrt`.
+        observed = model.data[covariates]
+        preds_data = pd.concat(
+            [observed.assign(**{name: value}) for value in focal_variable], ignore_index=True
+        )
 
-    if model.response_term.is_binomial:
-        # If response is binomial, trials is not a literal, and it's not passed as conditional,
-        # set trials to 1 for predictions.
-        trials_name = model.response_term.component.get_argument("trials").variable_name
-        if trials_name is not None and trials_name not in preds_data:
-            preds_data[trials_name] = 1
+    # Each value of `wrt` has the same rows of the other covariates.
+    first = preds_data[name] == focal_variable.iloc[0]
+    context_data = preds_data.loc[first].drop(columns=name)
 
     preds_idata, target_info = _predict(model, idata, preds_data, target, group)
-    response_transform = transforms.get(target_info.response_name, identity)
+    response_transform = (transforms or {}).get(target_info.response_name, identity)
     compare_idata = create_datatree(preds_idata, preds_data)
-
-    return (
-        compare_idata,
-        preds_data,
-        context_columns,
-        target_info.var_name,
-        target_info.group,
-        response_transform,
-    )
+    return compare_idata, context_data, target_info, response_transform
 
 
 def predictions(
@@ -540,27 +500,20 @@ def predictions(
 
     cond = ConditionalVariables.from_param(model.data, conditional)
     covariates = model.get_covariates().tolist()
-    defaults = DefaultVariables.from_model(model.data, covariates, cond.names)
-
-    # Unit level predictions
-    if not cond.variables:
-        preds_data = model.data[covariates].copy()
-    # Data grid predictions
+    if cond.variables:
+        # Vary the requested covariates on a grid and hold the others at their defaults.
+        defaults = DefaultVariables.from_model(model.data, covariates, cond.names)
+        preds_data = create_grid(cond.variables + defaults.variables)
     else:
-        all_vars = cond.variables + defaults.variables
-        preds_data = create_grid(all_vars)
-
-    if model.response_term.is_binomial:
-        # If response is binomial, trials is not a literal, and it's not passed as conditional,
-        # set trials to 1 for predictions.
-        trials_name = model.response_term.component.get_argument("trials").variable_name
-        if trials_name is not None and trials_name not in preds_data:
-            preds_data[trials_name] = 1
+        # Keep one prediction per observation, including repeated profiles.
+        preds_data = model.data[covariates].copy()
 
     idata, target_info = _predict(model, idata, preds_data, target, group)
     response_transform = transforms.get(target_info.response_name, identity)
     y_hat = as_dataset(idata[target_info.group])[target_info.var_name]
 
+    # On the link scale, transform the mean after applying the inverse link.
+    # On the response scale, transform each prediction before averaging.
     if link is not None:
         y_hat, preds_data = _average_draws(y_hat, preds_data, average_by, link)
     y_hat = response_transform(y_hat)
@@ -652,8 +605,6 @@ def plot_predictions(
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
-    var_names = _determine_plot_vars(conditional, average_by, model.data)
-
     result = predictions(
         model=model,
         idata=idata,
@@ -667,14 +618,7 @@ def plot_predictions(
         group=group,
     )
 
-    df_plot = result.summary
-    dim_columns = _extract_dim_columns(df_plot, var_names)
-
-    # Extract original variable names from dimension columns for plotting without `dim` suffix.
-    for column in dim_columns:
-        new_column = column.replace("_dim", "")
-        var_names.append(new_column)
-        df_plot[new_column] = df_plot[column]
+    df_plot, var_names = _prepare_plot_data(result.summary, conditional, average_by)
 
     plot_config = PlottingConfig.from_params(var_names, subplot_kwargs, fig_kwargs)
 
@@ -811,27 +755,15 @@ def comparisons(
     comparison_fn = get_comparison_func(comparison)
     con = ComparisonVariable.from_param(model.data, wrt)
 
-    compare_idata, preds_data, context_columns, var, pred_group, response_transform = (
-        _build_predictions(
-            model,
-            idata,
-            con.variable,
-            conditional,
-            target,
-            transforms,
-            group,
-        )
+    compare_idata, context_data, info, response_transform = _build_predictions(
+        model, idata, con.variable, conditional, target, transforms, group
     )
-
-    # Every value of `wrt` uses the same rows of the other covariates.
-    context_rows = preds_data[con.variable.name] == con.variable.iloc[0]
-    context_data = preds_data.loc[context_rows, context_columns]
 
     compared_draws = compare(
         compare_idata,
         con,
-        var,
-        pred_group,
+        info.var_name,
+        info.group,
         comparison_fn,
         context_data=context_data,
         average_by=average_by if average_first else None,
@@ -860,11 +792,11 @@ def comparisons(
 
         # In grouped summaries, show the pair and response dimensions before the group columns.
         if average_by is not None:
-            for column in reversed(_extract_dim_columns(summary, context_columns)):
+            for column in reversed(_extract_dim_columns(summary, list(context_data.columns))):
                 summary.insert(0, column, summary.pop(column))
             summary.insert(0, "value", pair)
         else:
-            summary.insert(len(context_columns), "value", pair)
+            summary.insert(len(context_data.columns), "value", pair)
         summaries.append(summary)
 
     summary_df = pd.concat(summaries)
@@ -992,8 +924,6 @@ def plot_comparisons(
     elif wrt is None:
         raise TypeError("Missing required argument 'wrt'.")
 
-    var_names = _determine_plot_vars(conditional, average_by, model.data)
-
     result = comparisons(
         model=model,
         idata=idata,
@@ -1010,14 +940,7 @@ def plot_comparisons(
         group=group,
     )
 
-    df_plot = result.summary
-    dim_columns = _extract_dim_columns(df_plot, var_names)
-
-    # Extract original variable names from dimension columns for plotting without `dim` suffix.
-    for column in dim_columns:
-        new_column = column.replace("_dim", "")
-        var_names.append(new_column)
-        df_plot[new_column] = df_plot[column]
+    df_plot, var_names = _prepare_plot_data(result.summary, conditional, average_by)
 
     pair_labels = df_plot["value"].str.replace("_vs_", " vs ", regex=False)
     pair_order = pair_labels.unique()
@@ -1131,24 +1054,14 @@ def slopes(
     slope_fn = get_slope_func(slope)
     wrt_var = SlopeVariable.from_param(model.data, wrt, eps)
 
-    compare_idata, preds_data, context_columns, var, pred_group, response_transform = (
-        _build_predictions(
-            model,
-            idata,
-            wrt_var.variable,
-            conditional,
-            target,
-            transforms,
-            group,
-        )
+    compare_idata, summary_data, info, response_transform = _build_predictions(
+        model, idata, wrt_var.variable, conditional, target, transforms, group
     )
 
-    # Compute finite-differences
-    x_val = wrt_var.variable.iloc[0]
-    x_eps_val = wrt_var.variable.iloc[1]
-
-    y_at_x = filter_draws(x_val, compare_idata, pred_group, var, wrt_var.variable)
-    y_at_x_eps = filter_draws(x_eps_val, compare_idata, pred_group, var, wrt_var.variable)
+    # The finite difference uses the same profiles at x and x + eps.
+    x_val, x_eps_val = wrt_var.variable
+    y_at_x = filter_draws(x_val, compare_idata, info.group, info.var_name, wrt_var.variable)
+    y_at_x_eps = filter_draws(x_eps_val, compare_idata, info.group, info.var_name, wrt_var.variable)
 
     # Apply response transform before differencing
     y_at_x = response_transform(y_at_x)
@@ -1161,8 +1074,6 @@ def slopes(
     scaled_draws = slope_fn(dydx, x_draws, y_at_x)
 
     # Average within each draw (if requested), then compute summary statistics
-    context_rows = preds_data[wrt_var.variable.name] == x_val
-    summary_data = preds_data.loc[context_rows, context_columns]
     if average_by is not None:
         scaled_draws, summary_data = _average_draws(scaled_draws, summary_data, average_by)
     summary_df, estimates = summarize_draws(scaled_draws, summary_data, prob, use_hdi, average_by)
@@ -1260,8 +1171,6 @@ def plot_slopes(
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
-    var_names = _determine_plot_vars(conditional, average_by, model.data)
-
     result = slopes(
         model=model,
         idata=idata,
@@ -1277,14 +1186,7 @@ def plot_slopes(
         group=group,
     )
 
-    df_plot = result.summary
-    dim_columns = _extract_dim_columns(df_plot, var_names)
-
-    # Extract original variable names from dimension columns for plotting without `dim` suffix.
-    for column in dim_columns:
-        new_column = column.replace("_dim", "")
-        var_names.append(new_column)
-        df_plot[new_column] = df_plot[column]
+    df_plot, var_names = _prepare_plot_data(result.summary, conditional, average_by)
 
     plot_config = PlottingConfig.from_params(var_names, subplot_kwargs, fig_kwargs)
 

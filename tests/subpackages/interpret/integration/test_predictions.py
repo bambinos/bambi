@@ -343,20 +343,6 @@ class TestPlotPredictions:
         )
         assert isinstance(result, Figure)
 
-    @pytest.mark.parametrize(
-        "transforms",
-        (
-            {"mpg": np.log},
-            {"hp": np.log},
-            {"mpg": np.log, "hp": np.log},
-        ),
-    )
-    def test_transforms(self, mtcars_fixture, transforms):
-        """Render effects with transformations of the predictor or response."""
-        model, idata = mtcars_fixture
-        result = plot_predictions(model, idata, ["hp"], transforms=transforms)
-        assert isinstance(result, Figure)
-
     @pytest.mark.parametrize("target", ["mean", "y"])
     def test_multiple_outputs_with_alias(self, target, mock_pymc_sample):
         """Render primary and auxiliary targets before and after aliasing the auxiliary parameter."""

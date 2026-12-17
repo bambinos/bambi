@@ -1,3 +1,4 @@
+import numpy as np
 import matplotlib
 import pytest
 from matplotlib.figure import Figure
@@ -13,6 +14,28 @@ from bambi.interpret import (
 
 
 class TestPlotOptions:
+
+    @pytest.mark.parametrize(
+        "plot_effect, kwargs, expected",
+        [
+            (plot_predictions, {}, [3.1**2, 2.1**2]),
+            (plot_comparisons, {"wrt": {"z": [5.0, 10.0]}}, [4.0, 4.0]),
+            (plot_slopes, {"wrt": {"z": 5.0}}, [4.0, 3.2]),
+        ],
+    )
+    def test_transforms(self, nonlinear_interpret_fixture, plot_effect, kwargs, expected):
+        """Transform predictions, differences, or the response used for finite differences."""
+        model, idata = nonlinear_interpret_fixture
+        x = [0.0, np.log(2.0)]
+
+        figure = plot_effect(
+            model, idata, conditional={"x": x}, transforms={"y": np.square}, prob=None, **kwargs
+        )
+
+        # Predictions use mean z = 0.25. At z = 5, the means are 5 and 4 with slope 0.4.
+        (line,) = figure.axes[0].lines
+        np.testing.assert_allclose(line.get_xdata(), x)
+        np.testing.assert_allclose(line.get_ydata(), expected, atol=2e-5)
 
     def test_use_hdi(self, mtcars_fixture):
         """Render each effect with equal-tailed credible intervals."""
