@@ -135,7 +135,7 @@ def test_unavailable_moments(food_choice):
 @pytest.mark.parametrize(
     "effect, plot_effect, kwargs",
     [
-        (interpret.comparisons, interpret.plot_comparisons, {"contrast": {"hp": [100, 150]}}),
+        (interpret.comparisons, interpret.plot_comparisons, {"wrt": {"hp": [100, 150]}}),
         (interpret.slopes, interpret.plot_slopes, {"wrt": "hp"}),
     ],
 )

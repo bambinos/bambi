@@ -736,7 +736,7 @@ def plot_predictions(
 def comparisons(
     model: Model,
     idata: DataTree,
-    contrast: str | dict[str, ConditionalValues],
+    wrt: str | dict[str, ConditionalValues] | None = None,
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list[str] | None = None,
     target: str = "mean",
@@ -746,6 +746,8 @@ def comparisons(
     transforms: dict | None = None,
     sample_new_groups: bool | None = None,
     group: str = "posterior",
+    *,
+    contrast: str | dict[str, ConditionalValues] | None = None,
 ) -> Result:
     """Compute conditional adjusted comparisons.
 
@@ -755,8 +757,10 @@ def comparisons(
         The Bambi model.
     idata : DataTree
         DataTree object containing prior or posterior samples.
-    contrast : str or dict[str, ConditionalValues]
-        Variable(s) to create contrasts for.
+    wrt : str or dict[str, ConditionalValues]
+        Variable to compare. Pass a dictionary to specify values in order.
+        For `wrt={"plan": ["A", "B"]}`, A is the reference and B is the alternative.
+        With more than two values, Bambi compares all pairs in the given order.
     conditional : str, list[str], dict[str, ConditionalValues], or None
         Variables to condition on for comparisons.
     average_by : str, list[str], or None
@@ -783,6 +787,8 @@ def comparisons(
         groups based on the type of group. Default is None.
     group : {"posterior", "prior"}
         Group in `idata` containing the parameter draws. Default is "posterior".
+    contrast : str or dict[str, ConditionalValues]
+        Deprecated alias for `wrt`.
 
     Returns
     -------
@@ -803,14 +809,22 @@ def comparisons(
 
     Examples
     --------
-    >>> bmb.interpret.comparisons(model, idata, contrast={"x": [0, 1]}, target="variance")
+    >>> bmb.interpret.comparisons(model, idata, wrt={"x": [0, 1]}, target="variance")
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
+
+    if contrast is not None:
+        if wrt is not None:
+            raise TypeError("Pass only 'wrt', not both 'wrt' and 'contrast'.")
+        warnings.warn("'contrast' is deprecated. Use 'wrt' instead.", FutureWarning, stacklevel=2)
+        wrt = contrast
+    elif wrt is None:
+        raise TypeError("Missing required argument 'wrt'.")
 
     prob = validate_prob(prob)
 
     comparison_fn = get_comparison_func(comparison)
-    con = ComparisonVariable.from_param(model.data, contrast)
+    con = ComparisonVariable.from_param(model.data, wrt)
 
     compare_idata, preds_data, context_columns, var, pred_group, response_transform = (
         _build_predictions(
@@ -871,7 +885,7 @@ def comparisons(
 def plot_comparisons(
     model: Model,
     idata: DataTree,
-    contrast: str | dict[str, ConditionalValues],
+    wrt: str | dict[str, ConditionalValues] | None = None,
     conditional: str | list[str] | dict[str, ConditionalValues] | None = None,
     average_by: str | list | None = None,
     target: str = "mean",
@@ -884,6 +898,8 @@ def plot_comparisons(
     subplot_kwargs: dict[str, str] | None = None,
     on: Axes | Figure | SubFigure | None = None,
     group: str = "posterior",
+    *,
+    contrast: str | dict[str, ConditionalValues] | None = None,
 ) -> Figure:
     """Plot conditional adjusted comparisons.
 
@@ -893,8 +909,10 @@ def plot_comparisons(
         The Bambi model.
     idata : DataTree
         DataTree object containing prior or posterior samples.
-    contrast : str or dict[str, ConditionalValues]
-        Variable(s) to create contrasts for.
+    wrt : str or dict[str, ConditionalValues]
+        Variable to compare. Pass a dictionary to specify values in order.
+        For `wrt={"plan": ["A", "B"]}`, A is the reference and B is the alternative.
+        With more than two values, Bambi compares all pairs in the given order.
     conditional : str, list[str], dict[str, ConditionalValues], or None
         Variables to condition on for comparisons.
     average_by : str or list or None
@@ -927,6 +945,8 @@ def plot_comparisons(
         Matplotlib target on which to draw the plot. If None, a new figure is created.
     group : {"posterior", "prior"}
         Group in `idata` containing the parameter draws. Default is "posterior".
+    contrast : str or dict[str, ConditionalValues]
+        Deprecated alias for `wrt`.
 
     Returns
     -------
@@ -946,12 +966,20 @@ def plot_comparisons(
     """
     _warn_deprecated_sample_new_groups(sample_new_groups)
 
+    if contrast is not None:
+        if wrt is not None:
+            raise TypeError("Pass only 'wrt', not both 'wrt' and 'contrast'.")
+        warnings.warn("'contrast' is deprecated. Use 'wrt' instead.", FutureWarning, stacklevel=2)
+        wrt = contrast
+    elif wrt is None:
+        raise TypeError("Missing required argument 'wrt'.")
+
     var_names = _determine_plot_vars(conditional, average_by, model.data)
 
     result = comparisons(
         model=model,
         idata=idata,
-        contrast=contrast,
+        wrt=wrt,
         conditional=conditional,
         average_by=average_by,
         target=target,
@@ -971,6 +999,23 @@ def plot_comparisons(
         var_names.append(new_column)
         df_plot[new_column] = df_plot[column]
 
+    pair_labels = df_plot["value"].str.replace("_vs_", " vs ", regex=False)
+    pair_order = pair_labels.unique()
+    df_plot["value"] = pd.Categorical(pair_labels, categories=pair_order)
+    ylabel = df_plot["estimate_type"].iat[0]
+
+    if len(pair_order) == 1 and average_by != "all":
+        # When the same pair is compared at every x value, label it once on the y-axis.
+        ylabel = f"{ylabel} ({pair_order[0]})"
+    elif len(var_names) == 3 and subplot_kwargs is None:
+        # The x-axis, color and panel are already in use. Split each panel by pair.
+        panel = var_names[-1]
+        df_plot[panel] = df_plot[panel].astype(str) + " (" + pair_labels + ")"
+    else:
+        # Use the next available position. With `average_by="all"`, this is the x-axis.
+        var_names.append("value")
+
+    fig_kwargs = {"ylabel": ylabel, **(fig_kwargs or {})}
     plot_config = PlottingConfig.from_params(var_names, subplot_kwargs, fig_kwargs)
 
     return plot(df_plot, plot_config, on=on)
