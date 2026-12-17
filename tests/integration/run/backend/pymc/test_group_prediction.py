@@ -249,7 +249,7 @@ def test_predict_boolean_group_factor():
             "1|flag_sigma": (("chain", "draw"), [[1.0]]),
             "1|flag": (("chain", "draw", "flag_dim"), [[[-10.0, 10.0]]]),
         },
-        coords={"chain": [0], "draw": [0], "flag_dim": ["0", "1"]},
+        coords={"chain": [0], "draw": [0], "flag_dim": ["False", "True"]},
     )
     idata = xr.DataTree.from_dict({"posterior": posterior})
 

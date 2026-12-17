@@ -1809,7 +1809,7 @@ def prepare_data(
         data = data.copy()
         data[to_convert] = data[to_convert].apply(lambda x: x.astype("category"))
 
-    data_vars = set()
+    data_vars, group_vars = set(), set()
     for parameter in parameters_config.values():
         nlexpr = parameter["nonlinear"]["expr"]
         if nlexpr is not None:
@@ -1820,6 +1820,8 @@ def prepare_data(
             # Include the source columns of matrix terms when aligning complete rows.
             description = fm.model_description(linear_formula, terms=formula.terms)
             data_vars.update(description.var_names)
+            for term in description.group_terms:
+                group_vars.update(term.factor.var_names)
 
     lhs, separator, _ = formula.main.partition("~")
     response_formula = f"{lhs} ~ 1" if separator else formula.main
@@ -1849,7 +1851,8 @@ def prepare_data(
     bool_columns = data[columns].select_dtypes(["bool", "boolean"]).columns
     bool_columns = bool_columns.difference(to_convert)
 
-    return data.astype(dict.fromkeys(bool_columns, int))
+    # Boolean grouping factors are categorical, like other grouping factors.
+    return data.astype({col: "category" if col in group_vars else int for col in bool_columns})
 
 
 def make_priors_summary(parameter: Conditional, width=96) -> str:

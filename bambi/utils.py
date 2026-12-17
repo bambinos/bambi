@@ -170,11 +170,9 @@ def prepare_new_data(
     if include_response:
         data_vars.update(model.response_term.term.var_names)
 
-    group_vars = set()
     for term in model.get_terms().values():
         if hasattr(term, "factor"):
             data_vars.update(term.expr.var_names)
-            group_vars.update(term.factor.var_names)
         else:
             data_vars.update(term.var_names)
 
@@ -188,8 +186,4 @@ def prepare_new_data(
     # Boolean columns are stored as integers, as in the training data.
     bool_columns = data[columns].select_dtypes(["bool", "boolean"]).columns
     bool_columns = bool_columns.difference(to_convert)
-    data = data.astype(dict.fromkeys(bool_columns, int))
-
-    # Grouping factors can be missing (new groups), so they need a nullable integer.
-    bool_groups = data.select_dtypes(["bool", "boolean"]).columns.intersection(list(group_vars))
-    return data.astype(dict.fromkeys(bool_groups, "Int64"))
+    return data.astype(dict.fromkeys(bool_columns, int))
