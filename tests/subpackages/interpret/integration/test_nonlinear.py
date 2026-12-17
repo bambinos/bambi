@@ -29,7 +29,7 @@ def test_nonlinear_categorical_interpret(vector_counts):
     )
     idata = model.fit(draws=5, chains=2, random_seed=105)
     conditional = {"x": [-0.2, 0.3], "z": [0.1]}
-    result = predictions(model, idata, conditional=conditional).summary
+    result = predictions(model, idata, conditional=conditional, target="p").summary
     assert len(result) == 6
     assert set(result.y_dim) == {"middle", "first", "last"}
     np.testing.assert_allclose(result.groupby("x").estimate.sum(), 1)
@@ -37,7 +37,7 @@ def test_nonlinear_categorical_interpret(vector_counts):
         (comparisons, {"contrast": {"x": [-0.2, 0.3]}}),
         (slopes, {"wrt": "x"}),
     ):
-        result = function(model, idata, conditional={"z": [0.1]}, **kwargs).summary
+        result = function(model, idata, conditional={"z": [0.1]}, target="p", **kwargs).summary
         assert set(result.y_dim) == {"middle", "first", "last"}
         np.testing.assert_allclose(result.estimate.sum(), 0, atol=1e-8)
 
@@ -57,7 +57,9 @@ def test_nonlinear_count_interpret(family, vector_counts):
     )
     idata = model.fit(draws=5, chains=2, random_seed=107)
     conditional = {"x": [-0.2, 0.3], "z": [0.1], "n": [4]}
-    summary = predictions(model, idata, conditional=conditional).summary
+    summary = predictions(
+        model, idata, conditional=conditional, target=model.family.likelihood.parent
+    ).summary
     assert len(summary) == 6
     assert set(summary.c1_c2_c3_dim) == {"c1", "c2", "c3"}
     data = pd.DataFrame({"x": [-0.2, 0.3], "z": [0.1, 0.1], "n": [4, 4]})
@@ -159,8 +161,10 @@ def test_ordinal_category_probabilities_and_slopes(vector_counts, mock_pymc_samp
     levels = vector_counts["y"].cat.categories
     cdf = expit(np.array([-1, 1]) - 0.4 * x)
 
-    probs = predictions(model, idata, conditional={"x": [x]}, prob=None).summary
-    derivatives = slopes(model, idata, wrt={"x": x}, average_by="all", eps=1e-6, prob=None).summary
+    probs = predictions(model, idata, conditional={"x": [x]}, target="p", prob=None).summary
+    derivatives = slopes(
+        model, idata, wrt={"x": x}, average_by="all", eps=1e-6, target="p", prob=None
+    ).summary
 
     # Differencing the cumulative probabilities gives each category's mass and slope.
     np.testing.assert_allclose(
@@ -185,7 +189,9 @@ def test_competing_risks_summary_keeps_cause_labels(competing_risks_data, mock_p
     idata = model.fit(draws=4, chains=1, random_seed=42)
     idata.posterior["z"].values[...] = [0.3, -0.2]
 
-    summary = predictions(model, idata, conditional={"x": [0.2], "z": [0.1]}, prob=None).summary
+    summary = predictions(
+        model, idata, conditional={"x": [0.2], "z": [0.1]}, target="mu", prob=None
+    ).summary
 
     by_cause = summary.set_index("cause_dim").estimate.sort_index()
     assert by_cause.index.tolist() == ["cause_a", "cause_b"]
@@ -214,7 +220,7 @@ def test_numeric_vector_summary_keeps_response_components(vector_counts, mock_py
     idata.posterior["z"].values[...] = [-0.15, 0.2]
 
     summary = predictions(
-        model, idata, conditional={"x": [-0.2, 0.3], "z": [0.1]}, prob=None
+        model, idata, conditional={"x": [-0.2, 0.3], "z": [0.1]}, target="mu", prob=None
     ).summary
 
     means = summary.pivot(index="x", columns="c1_c2_dim", values="estimate")
