@@ -141,20 +141,9 @@ def validate_numeric_values(
         A pandas Series with validated numeric values, optionally converted to target_dtype.
     """
 
-    def convert_to_dtype(series: Series) -> Series:
-        if target_dtype is not None and series.dtype != target_dtype:
-            try:
-                return series.astype(target_dtype)
-            except (ValueError, TypeError) as e:
-                raise TypeError(
-                    f"Cannot convert values for '{var_name}' to target dtype {target_dtype}: {e}"
-                ) from e
-        return series
-
     match values:
         case int() | float() as scalar:
             series = pd.Series([scalar], name=var_name)
-            return convert_to_dtype(series)
 
         case list() as lst:
             if len(lst) == 0:
@@ -165,7 +154,6 @@ def validate_numeric_values(
                     f"got types: {set(type(x).__name__ for x in lst)}"
                 )
             series = pd.Series(lst, name=var_name)
-            return convert_to_dtype(series)
 
         case np.ndarray() as arr:
             if arr.size == 0:
@@ -175,7 +163,6 @@ def validate_numeric_values(
                     f"Array values for '{var_name}' must be numeric, got dtype: {arr.dtype}"
                 )
             series = pd.Series(arr, name=var_name)
-            return convert_to_dtype(series)
 
         case Series() as series:
             if len(series) == 0:
@@ -184,11 +171,19 @@ def validate_numeric_values(
                 raise TypeError(
                     f"Series values for '{var_name}' must be numeric, got dtype: {series.dtype}"
                 )
-            result = series.copy().rename(var_name)
-            return convert_to_dtype(result)
+            series = series.rename(var_name)
 
         case _:
             raise TypeError(
                 f"ConditionalValues for '{var_name}' must be one of: list[int|float], np.ndarray, "
                 f"or pd.Series. Got: {type(values).__name__}"
             )
+
+    if target_dtype is not None and series.dtype != target_dtype:
+        try:
+            return series.astype(target_dtype)
+        except (ValueError, TypeError) as e:
+            raise TypeError(
+                f"Cannot convert values for '{var_name}' to target dtype {target_dtype}: {e}"
+            ) from e
+    return series

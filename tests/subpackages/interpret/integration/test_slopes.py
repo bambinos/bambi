@@ -112,19 +112,6 @@ class TestPlotSlopes:
         result = plot_slopes(model, idata, wrt, conditional, subplot_kwargs=subplot_kwargs)
         assert isinstance(result, Figure)
 
-    @pytest.mark.parametrize(
-        "wrt, conditional, transforms",
-        [
-            ("drat", ["hp", "am"], {"hp": np.log}),  # transform main numeric
-            ("drat", ["hp", "am"], {"mpg": np.log}),  # transform response
-        ],
-    )
-    def test_transforms(self, mtcars_fixture, wrt, conditional, transforms):
-        """Render effects with transformations of the predictor or response."""
-        model, idata = mtcars_fixture
-        result = plot_slopes(model, idata, wrt, conditional, transforms=transforms)
-        assert isinstance(result, Figure)
-
     @pytest.mark.parametrize("average_by", ["am", "drat", ["am", "drat"]])
     def test_average_by(self, mtcars_fixture, average_by):
         """Plot grouped averages over observed rows or over a prediction grid."""

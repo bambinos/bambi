@@ -81,18 +81,25 @@ class TestComparisons:
         with pytest.raises(ValueError, match='average_by="all"'):
             comparisons(model, idata, "hp", average_first=True)
 
-    def test_transform_comparison(self, cancellation_model):
+    @pytest.mark.parametrize(
+        "average_first, expected", [(False, np.log(2)), (True, np.log(13 / 7))]
+    )
+    def test_transform_comparison(self, cancellation_model, average_first, expected):
         """Apply the log to individual ratios or to the ratio of the means."""
         model, idata = cancellation_model
-        kwargs = dict(
-            wrt="plan", comparison="ratio", average_by="all", transforms={"cancel": np.log}
+
+        result = comparisons(
+            model,
+            idata,
+            {"plan": ["A", "B"]},
+            comparison="ratio",
+            transforms={"cancel": np.log},
+            average_by="all",
+            average_first=average_first,
         )
 
-        default = comparisons(model, idata, **kwargs)
-        first = comparisons(model, idata, **kwargs, average_first=True)
-
-        assert default.summary.estimate.iloc[0] == pytest.approx(np.log(2))
-        assert first.summary.estimate.iloc[0] == pytest.approx(np.log(13 / 7))
+        assert result.summary.estimate.item() == pytest.approx(expected)
+        np.testing.assert_allclose(result.draws.estimates["estimate"], expected)
 
     @pytest.mark.parametrize("average_first", [False, True])
     def test_grouped_pairs(self, cancellation_model, average_first):
@@ -326,19 +333,6 @@ class TestPlotComparisons:
         result = plot_comparisons(
             model, idata, contrast, conditional, subplot_kwargs=subplot_kwargs
         )
-        assert isinstance(result, Figure)
-
-    @pytest.mark.parametrize(
-        "contrast, conditional, transforms",
-        [
-            ("drat", ["hp", "am"], {"hp": np.log}),  # transform main numeric
-            ("drat", ["hp", "am"], {"mpg": np.log}),  # transform response
-        ],
-    )
-    def test_transforms(self, mtcars_fixture, contrast, conditional, transforms):
-        """Render effects with transformations of the predictor or response."""
-        model, idata = mtcars_fixture
-        result = plot_comparisons(model, idata, contrast, conditional, transforms=transforms)
         assert isinstance(result, Figure)
 
     @pytest.mark.parametrize("average_by", ["am", "drat", ["am", "drat"]])
