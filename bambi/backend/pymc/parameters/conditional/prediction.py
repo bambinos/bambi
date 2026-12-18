@@ -11,6 +11,7 @@ from pymc.pytensorf import replace_vars_in_graphs, toposort_replace
 
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.backend.pymc.terms.common import shape_prior_arg
+from bambi.backend.pymc.terms.group_specific import flatten_group_axes, sparse_coefficient_block
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.parameters import Marginal
@@ -70,14 +71,7 @@ def add_new_dense_group_specific_contributions(
 
         for term_info in plan.terms:
             term = term_info.term
-            coefficients = model[term.label]
-            if plan.factor_ndim > 1:
-                # `effective_idx` is flat, including for missing-level donors.
-                tail_shape = tuple(
-                    coefficients.shape[i] for i in range(plan.factor_ndim, coefficients.ndim)
-                )
-                coefficients = coefficients.reshape((-1, *tail_shape))
-
+            coefficients = flatten_group_axes(model[term.label], plan.factor_ndim)
             if plan.groups_new:
                 new_coefficients = _create_new_group_coefficients(
                     term_info, len(plan.groups_new), plan.factor_ndim, model
@@ -144,7 +138,7 @@ def add_new_sparse_group_specific_contributions(
                 if term_info.term.label == term_label
             )
             plan = plans_by_factor[term_info.term.factor_name]
-            coefficient_block = _get_sparse_term_coefficients(model[term_label], is_univariate)
+            coefficient_block = sparse_coefficient_block(model[term_label], is_univariate)
             coefficient_block = replace_vars_in_graphs([coefficient_block], memo)[0]
 
             if plan.groups_new:
@@ -152,9 +146,7 @@ def add_new_sparse_group_specific_contributions(
                     term_info, len(plan.groups_new), plan.factor_ndim, model
                 )
                 new_coefficients = replace_vars_in_graphs([new_coefficients], memo)[0]
-                new_coefficients = _flatten_sparse_coefficient_block(
-                    new_coefficients, coefficient_block.ndim
-                )
+                new_coefficients = sparse_coefficient_block(new_coefficients, is_univariate)
                 coefficient_block = pt.concatenate([coefficient_block, new_coefficients], axis=0)
 
             coefficient_blocks.append(coefficient_block)
@@ -379,18 +371,14 @@ def _build_sparse_missing_group_contribution(
 ) -> pt.Variable:
     """Evaluate rows with missing factor values from a sampled fitted-group donor."""
     term = term_info.term
-    coefficients = model[term.label]
-    if plan.factor_ndim > 1:
-        tail_shape = tuple(
-            coefficients.shape[i] for i in range(plan.factor_ndim, coefficients.ndim)
-        )
-        coefficients = coefficients.reshape((-1, *tail_shape))
-
+    coefficients = flatten_group_axes(model[term.label], plan.factor_ndim)
     selected = coefficients[donor_idx]
     if term.is_intercept:
         predictor = pt.ones((unknown_mask.size,))
     else:
-        predictor = pt.as_tensor_variable(plan.predictors[term.label])
+        # Match the interaction axes of the selected coefficients before multiplying.
+        predictor = shape_common_data(plan.predictors[term.label], term_info.expression_coords)
+        predictor = pt.as_tensor_variable(predictor)
 
     if selected.ndim > predictor.ndim:
         predictor = predictor[..., np.newaxis]
@@ -405,18 +393,6 @@ def _build_sparse_missing_group_contribution(
         mask = mask[..., np.newaxis]
     contribution = pt.where(mask, contribution, 0)
     return replace_vars_in_graphs([contribution], memo)[0]
-
-
-def _flatten_sparse_coefficient_block(coefficients: pt.Variable, ndim: int) -> pt.Variable:
-    if ndim == 1:
-        return coefficients.flatten()
-    return coefficients.reshape((-1, coefficients.shape[-1]))
-
-
-def _get_sparse_term_coefficients(coefficients: pt.Variable, is_univariate: bool) -> pt.Variable:
-    if is_univariate:
-        return coefficients.flatten()
-    return coefficients.reshape((-1, coefficients.shape[-1]))
 
 
 def _create_new_group_coefficients(

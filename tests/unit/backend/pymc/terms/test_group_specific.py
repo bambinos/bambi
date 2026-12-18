@@ -3,13 +3,36 @@ import pymc as pm
 import pytensor.tensor as pt
 import pytest
 
-from bambi.backend.pymc.terms.group_specific import build_distribution
+from bambi.backend.pymc.terms.group_specific import (
+    build_distribution,
+    flatten_group_axes,
+    sparse_coefficient_block,
+)
 from bambi.backend.pymc.utils import loc_scale_transform
 from bambi.priors import Prior
 
 
 def _offset(model, rv):
     return model.rvs_to_transforms[rv].forward(rv, *rv.owner.inputs)
+
+
+def test_flatten_group_axes():
+    """Group codes index factor combinations without collapsing the predictor or logits."""
+    coefficients = pt.as_tensor_variable(np.arange(36).reshape(2, 3, 3, 2))
+
+    result = flatten_group_axes(coefficients, 2)
+
+    np.testing.assert_array_equal(result.eval(), np.arange(36).reshape(6, 3, 2))
+
+
+@pytest.mark.parametrize("univariate, shape", [(True, (12,)), (False, (6, 2))])
+def test_sparse_coefficient_block(univariate, shape):
+    """Sparse coefficient blocks keep the response axis after flattening design columns."""
+    coefficients = pt.as_tensor_variable(np.arange(12).reshape(2, 3, 2))
+
+    block = sparse_coefficient_block(coefficients, univariate)
+
+    np.testing.assert_array_equal(block.eval(), np.arange(12).reshape(shape))
 
 
 @pytest.mark.parametrize("noncentered, expected_terms", [(False, []), (True, ["effect"])])
