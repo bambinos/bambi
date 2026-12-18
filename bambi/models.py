@@ -522,6 +522,7 @@ class Model:  # pylint: disable=too-many-public-methods
         omit_offsets=True,
         include_mean=None,
         include_response_params=False,
+        var_names=None,
         inference_method=None,
         init="auto",
         n_init=50000,
@@ -553,6 +554,12 @@ class Model:  # pylint: disable=too-many-public-methods
         include_response_params : bool, optional
             Include parameters of the response distribution in the output. These usually take more
             space than other parameters as there's one of them per observation. Defaults to `False`.
+        var_names : str or list of str, optional
+            Names of the variables to include in the posterior group of the returned
+            ``DataTree``. If ``None`` (default), all variables are included, subject to
+            ``omit_offsets`` and ``include_response_params``. Names outside that set raise a
+            ``ValueError``; to include response parameters, also pass
+            ``include_response_params=True``. Only supported for MCMC inference methods.
         inference_method : str or None, optional
             The method to use for fitting the model. If `None` (default), Bambi lets the backend
             select the MCMC sampler: PyMC uses nutpie when it is installed and compatible with the
@@ -655,6 +662,7 @@ class Model:  # pylint: disable=too-many-public-methods
             discard_tuned_samples=discard_tuned_samples,
             omit_offsets=omit_offsets,
             include_response_params=include_response_params,
+            var_names=var_names,
             inference_method=inference_method,
             init=init,
             n_init=n_init,
