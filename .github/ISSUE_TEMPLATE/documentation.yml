@@ -1,0 +1,40 @@
+name: Documentation
+description: Report an error or suggest an improvement to a guide, example, or API reference.
+title: "DOC: "
+labels: [docs]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please follow the [Bambi AI policy](https://github.com/bambinos/bambi/blob/main/CONTRIBUTING.md#ai-policy).
+        Describe the issue in your own words.
+  - type: textarea
+    attributes:
+      label: Current documentation
+      description: Link to the relevant page or notebook and explain what is unclear or incorrect.
+  - type: textarea
+    attributes:
+      label: Suggested improvement
+      description: What would you like us to clarify, correct, or add?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Context
+      description: What were you trying to do when you got stuck?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Package versions
+      description: |
+        If relevant, list the versions of Bambi, PyMC, PyTensor, and any other
+        libraries involved. If you installed Bambi from GitHub, include the commit hash.
+  - type: textarea
+    attributes:
+      label: AI disclosure
+      description: |
+        Name each AI tool you used and explain what it did, including any text or
+        code it wrote, edited, or translated. If you did not use AI, write "None".
+    validations:
+      required: true

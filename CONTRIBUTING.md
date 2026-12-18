@@ -12,6 +12,85 @@ They range from low-level software bugs to higher-level design problems
 - Contributing or improving the documentation (`docs`) or examples (`bambi/examples`)
 - Submitting issues related to bugs or desired enhancements
 
+## AI policy
+
+You are responsible for every change you submit.
+If you use an AI agent to assist with a pull request, you must direct the work,
+review each change, verify the results, and be able to explain your decisions to reviewers.
+We do not accept fully agentic pull requests,
+where an agent handles the task from start to finish without meaningful human oversight,
+even if you disclose its use.
+
+### Communication
+
+Write issues, PR descriptions, discussion posts, and comments in your own words.
+While you may use AI to improve clarity, translate your text, or challenge your reasoning,
+you should always be the one engaging with reviewers and answering their questions.
+
+Don't be a meat-proxy. We can easily get an agent's opinion if we want; what we need from you is your experience with Bambi and your own judgment and opinions.
+Relaying an agent's replies leaves us to reconstruct what happened and verify its claims.
+
+- In an issue, describe what you tried and how the problem affects your work.
+  Verify the details and run any reproduction steps yourself before posting.
+- In a PR, explain what problem the change solves for you, what you changed,
+  and how you verified it.
+
+### Disclosure
+
+If you use AI, your issue, PR description, or comment must explain which tools you
+used and how each one helped, even if you only used them to translate or polish
+your writing. Specify which parts of the text, code, tests, or documentation each
+tool wrote, even if you later edited them. If you quote AI output in a discussion,
+use a block quote and explain its relevance in your own words.
+
+> I used Copilot to draft the regression test and ChatGPT to translate this description.
+> I checked the expected value by hand and ran the test before and after the fix.
+
+A human author must take responsibility for each commit.
+Do not credit AI tools as authors or co-authors, including in `Co-authored-by` trailers.
+
+### Tests
+
+More tests do not necessarily improve coverage.
+Follow the existing [testing guidelines](#pull-request-checklist) and
+extend a relevant test with an assertion or a parametrized case when possible.
+Add a separate test when it covers distinct behavior.
+For a bug fix, verify that the test fails before the fix and passes afterward.
+Derive expected results independently of the implementation under test.
+
+### New contributors
+
+If you're new to contributing to Bambi,
+**each PR must address a concrete need you encountered while using Bambi**,
+whether or not you used AI.
+This includes issues labeled `good first issue` or `help wanted`.
+A small experiment or personal project is enough.
+An interest in learning Bambi or qualifying for a grant alone is insufficient.
+
+Describe the task, where you ran into the problem, and how your change helps.
+For example, if you're improving the prediction documentation,
+explain which part of your analysis prompted the change.
+
+> I fitted a model with a random intercept for each school. When predicting for a
+> new school, I couldn't tell how Bambi would handle its random intercept.
+> This example shows how to make that prediction and interpret the uncertainty.
+
+Be prepared to discuss your example with reviewers.
+
+If you're building a public record of open source work, consider what that record says about you.
+Sending AI agents to open pull requests across multiple projects may not be as impressive as you think. It could lead future collaborators and employers to question your technical judgment and your respect for maintainers’ time.
+A single well-chosen fix that you can explain and
+see through review can do more for your reputation than dozens of automated PRs.
+
+### Enforcement
+
+When contributors violate this policy, maintainers may close or ignore their issues
+and pull requests without reviewing them or explaining why. We may also hide comments
+or ban contributors from participating in the project.
+
+This policy is inspired by [ArviZ](https://python.arviz.org/en/latest/contributing/ai_policy.html)
+and [PyTensor](https://github.com/pymc-devs/pytensor/blob/main/AI_POLICY.md).
+
 ## Opening issues
 
 We appreciate being notified of problems with the existing Bambi code.
@@ -151,6 +230,9 @@ If migrating an existing checkout, move or remove the old `docs/_site/` director
 before the first build: Great Docs refuses to replace output it did not generate.
 
 ## Pull request checklist
+
+Read and follow the [AI policy](#ai-policy), including the
+[requirements for new contributors](#new-contributors).
 
 We recommend that your contribution complies with the following guidelines before you submit a pull request:
 
