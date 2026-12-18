@@ -264,9 +264,10 @@ def scale_priors(model):
 
     # Scale group-specific terms.
     for term in main_parameter.group_specific_terms.values():
-        auto_scale = getattr(term.prior, "auto_scale", False)
-        is_half_normal = getattr(term.prior.args.get("sigma"), "name", None) == "HalfNormal"
-        if auto_scale and is_half_normal:
+        if not getattr(term.prior, "auto_scale", False):
+            continue
+
+        if getattr(term.prior.args.get("sigma"), "name", None) == "HalfNormal":
             _scale_group_specific_half_normal(term, intercept_stats, response_std)
 
     # Scale smooth terms.

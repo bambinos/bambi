@@ -3,7 +3,8 @@ import textwrap
 import formulae.terms
 
 from bambi.terms.base import BaseTerm, VALID_PRIORS
-from bambi.priors import Param, Prior
+from bambi.priors.prior import Prior
+from bambi.priors.selection import Param
 
 
 class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attributes

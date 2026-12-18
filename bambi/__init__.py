@@ -9,7 +9,7 @@ from bambi.data import clear_data_home, load_data
 from bambi.families import Family, Likelihood, Link
 from bambi.formula import Formula
 from bambi.models import Model
-from bambi.priors import Block, Param, Prior
+from bambi.priors import R2D2, R2D2M2, Block, Param, Prior
 from bambi.warnings import PlottingFutureWarning
 
 __version__ = version("bambi")
@@ -24,6 +24,8 @@ __all__ = [
     "Param",
     "PlottingFutureWarning",
     "Prior",
+    "R2D2",
+    "R2D2M2",
     "clear_data_home",
     "config",
     "interpret",

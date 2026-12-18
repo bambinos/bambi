@@ -976,7 +976,7 @@ class Model:  # pylint: disable=too-many-public-methods
 
                 # Apply the same alias to matching hyperpriors across group-specific terms.
                 for term in parent_parameter.group_specific_terms.values():
-                    if name in term.prior.args:
+                    if term.prior is not None and name in term.prior.args:
                         term.hyperprior_alias = {name: alias}
                         is_used = True
 
@@ -1026,7 +1026,7 @@ class Model:  # pylint: disable=too-many-public-methods
                         is_used = True
 
                     for term in parameter.group_specific_terms.values():
-                        if name in term.prior.args:
+                        if term.prior is not None and name in term.prior.args:
                             term.hyperprior_alias = {name: alias}
                             is_used = True
 
@@ -1921,11 +1921,10 @@ def make_priors_summary(parameter: Conditional, width=96) -> str:
     """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
     joint_priors = parameter.named_blocks
-    blocked = {name for joint in joint_priors.values() for name in joint.names}
     priors_common = [
         term.dist_repr(width=width - 4)
-        for name, term in parameter.common_terms.items()
-        if name not in blocked
+        for term in parameter.common_terms.values()
+        if term.prior is not None
     ]
 
     # Show each joint prior once, under the same name used by PyMC.
@@ -1940,7 +1939,9 @@ def make_priors_summary(parameter: Conditional, width=96) -> str:
 
     # Group-specific effects
     priors_group = [
-        term.dist_repr(width=width - 4) for term in parameter.group_specific_terms.values()
+        term.dist_repr(width=width - 4)
+        for term in parameter.group_specific_terms.values()
+        if term.prior is not None
     ]
 
     # Offsets
@@ -1952,7 +1953,14 @@ def make_priors_summary(parameter: Conditional, width=96) -> str:
     # Smooths
     smooths = [term.dist_repr(width=width - 4) for term in parameter.smooth_terms.values()]
 
+    block_priors = []
+    for block in parameter.blocks.values():
+        if block.prior is not None and not isinstance(block.prior, Prior):
+            labels = ", ".join(parameter.terms[name].label for name in block.names)
+            block_priors.append(f"({labels}) ~ {block.prior}")
+
     priors_dict = {
+        "Block priors": block_priors,
         "Common-level effects": priors_common,
         "Group-level effects": priors_group,
         "Offset effects": offsets,
