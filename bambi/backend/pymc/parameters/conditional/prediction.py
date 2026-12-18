@@ -398,8 +398,15 @@ def _create_new_group_coefficients(
     """Create unregistered population draws for newly identified group levels."""
     node = rv.owner
     params = node.op.dist_params(node)
+    batch_ndim = rv.ndim - node.op.ndim_supp
+
     for index, param in enumerate(params):
-        if all(param.type.broadcastable[:factor_ndim]):
+        # For (G, C) coefficients, HalfStudentT can store one scale per predictor
+        # level as (C,). This broadcasts like (1, C), so shared is (True, False).
+        param_batch_ndim = param.ndim - node.op.ndims_params[index]
+        shared = (True,) * (batch_ndim - param_batch_ndim)
+        shared += param.type.broadcastable[:param_batch_ndim]
+        if all(shared[:factor_ndim]):
             continue
 
         # In these distributions the penultimate parameter is the location.

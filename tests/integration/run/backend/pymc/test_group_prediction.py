@@ -96,6 +96,20 @@ class TestNewGroupConditioning:
         np.testing.assert_array_equal(before[..., 1], before[..., -1])
         assert not np.allclose(before[..., 1], before[..., 2])
 
+    def test_scale_by_predictor_level(self, group_data, mock_pymc_sample):
+        """New groups use the posterior HalfStudentT scale for each predictor level."""
+        prior = bmb.Prior("HalfStudentT", nu=4, sigma=bmb.Prior("HalfNormal", sigma=1))
+        model = bmb.Model("z ~ 0 + (0 + d|g)", group_data, priors={"d|g": prior}, noncentered=False)
+        idata = model.fit(draws=8, chains=2, random_seed=12)
+        changed = idata.copy(deep=True)
+        changed.posterior["d|g_sigma"] *= [2, 3]
+        new = pd.DataFrame({"g": ["new", "new"], "d": ["u", "v"]})
+
+        before = model.predict(idata, data=new, random_seed=3, inplace=False)
+        after = model.predict(changed, data=new, random_seed=3, inplace=False)
+
+        np.testing.assert_allclose(after.predictions["mu"], before.predictions["mu"] * [2, 3])
+
     def test_slope_with_repeated_new_labels(self, data, new_data, mock_pymc_sample):
         """Test new-group slopes respect predictor values and share draws for repeated labels."""
         prior = bmb.Prior(
