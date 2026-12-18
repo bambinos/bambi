@@ -35,6 +35,27 @@ def integer_data_fixture(_integer_data_fixture):
 
 
 @pytest.fixture
+def cancellation_model(mock_pymc_sample):
+    """Give plans A and B cancellation probabilities (0.2, 0.5) and (0.5, 0.8)."""
+    data = pd.DataFrame(
+        {
+            "cancel": [0, 1, 1, 0],
+            "plan": pd.Categorical(["A", "B", "C", "A"]),
+            "region": pd.Categorical(["south", "north", "south", "north"]),
+            "x": [0, 1, 1, 0],
+        },
+        index=[5, 3, 5, 5],
+    )
+    model = bmb.Model("cancel ~ plan + region + x", data, family="bernoulli")
+    idata = model.fit(chains=2, draws=10, random_seed=42).copy(deep=True)
+    idata.posterior["Intercept"].values[...] = -np.log(4)
+    idata.posterior["plan"].values[...] = np.log([4, 16])
+    idata.posterior["x"].values[...] = np.log(4)
+    idata.posterior["region"].values[...] = 0
+    return model, idata
+
+
+@pytest.fixture
 def nonlinear_interpret_fixture(mock_pymc_sample):
     data = pd.DataFrame(
         {

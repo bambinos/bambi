@@ -326,7 +326,7 @@ class StudentT(Family):
         # The variance is infinite when nu <= 2 (and the mean is undefined when nu <= 1).
         # Those draws get an infinite variance (`Model.r2_score` then uses the residual R^2).
         _warn_infinite_variance(nu <= 2, "nu", "<= 2", "Student's t")
-        return mu, xr.where(nu > 2, sigma**2 * nu / (nu - 2), np.inf)
+        return mu.where(nu > 1), xr.where(nu > 2, sigma**2 * nu / (nu - 2), np.inf)
 
 
 class VonMises(Family):

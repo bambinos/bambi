@@ -361,10 +361,17 @@ class SlopeVariable:
 
 
 class Result(NamedTuple):
-    """The result of a prediction, comparison, or slope computation.
+    """The result of a prediction, comparison, slope, or contrast computation.
 
-    A `Result` contains a high-level summary dataframe and the original draws (samples)
-    used to compute that summary.
+    `summary` contains one row per estimate. In addition to the original predictions,
+    `draws.estimates["estimate"]` holds the final draws after any transformations
+    and averaging, with dimensions `chain`, `draw`, and `row`.
+
+    Examples
+    --------
+    >>> result = bmb.interpret.predictions(model, idata, average_by="region")
+    >>> result.summary.iloc[0]
+    >>> result.draws.estimates["estimate"].isel(row=0)
     """
 
     summary: DataFrame

@@ -391,7 +391,18 @@ def test_response_scalar_mapping_and_argument_variables(formula, scalar_mapping,
     term = ResponseTerm(design_matrices(f"{formula} ~ 1", data, extra_namespace=namespace).response)
 
     assert term.scalar_mapping == scalar_mapping
-    assert term.argument_variables() == variables
+    assert term.argument_variables == variables
+
+
+def test_response_arguments_distinguish_columns_from_environment(response_data):
+    """Only data columns are required when an expression also uses the fitted environment."""
+    design = design_matrices(
+        "prop(y1 + 1, trials=n + extra) ~ 1", response_data, extra_namespace={"extra": 2}
+    )
+    term = ResponseTerm(design.response)
+
+    assert term.component.argument_data_names("successes") == {"y1"}
+    assert term.argument_variables == {"trials": ("n",)}
 
 
 def test_response_argument_variables_include_both_truncation_bounds():
@@ -407,7 +418,7 @@ def test_response_argument_variables_include_both_truncation_bounds():
     )
     term = ResponseTerm(design.response)
 
-    assert term.argument_variables() == {"lb": ("lower",), "ub": ("upper",)}
+    assert term.argument_variables == {"lb": ("lower",), "ub": ("upper",)}
 
 
 def test_response_scalar_mapping_supports_explicit_omitted_bounds():
@@ -419,4 +430,13 @@ def test_response_scalar_mapping_supports_explicit_omitted_bounds():
     term = ResponseTerm(design.response)
 
     assert term.scalar_mapping == {"lb": None, "ub": 4}
-    assert term.argument_variables() == {}
+    assert term.argument_variables == {}
+
+
+def test_binomial_response_name_with_keyword_arguments(response_data):
+    """Use the successes column as the response name regardless of argument order."""
+    design = design_matrices("p(trials=n, successes=y1) ~ 1", response_data)
+
+    term = ResponseTerm(design.response)
+
+    assert term.name == "y1"

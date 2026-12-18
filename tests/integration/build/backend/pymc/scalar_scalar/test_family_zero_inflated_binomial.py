@@ -33,7 +33,7 @@ class TestVaryingTrials(ModelComparison):
         with model:
             observed = pm.Data("successes_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            n = pm.Data("trials_data", trials, dims="__obs__")
+            n = pm.Data("successes__trials_data", trials, dims="__obs__")
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())
             slope = pm.Normal("y2", np.float64(0), np.float64(0.5), shape=())
@@ -85,7 +85,7 @@ class TestModeledProbabilities(ModelComparison):
         with model:
             observed = pm.Data("successes_data", y, dims="__obs__")
             x_data = pm.Data("y2_data", x, dims="__obs__")
-            n = pm.Data("trials_data", trials, dims="__obs__")
+            n = pm.Data("successes__trials_data", trials, dims="__obs__")
             psi_data = pm.Data("psi_y3_data", z, dims="__obs__")
 
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(1), shape=())

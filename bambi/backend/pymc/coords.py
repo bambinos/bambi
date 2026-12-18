@@ -1,5 +1,4 @@
 import numpy as np
-from formulae.terms.call_utils import CallVarsExtractor
 
 
 def coords_from_response(term, family, parameters):
@@ -14,7 +13,7 @@ def coords_from_response(term, family, parameters):
 
     if term.is_competing_risks:
         # Competing-risks parameters are indexed by event cause, not by the response label.
-        cause_name = CallVarsExtractor(term.components[0].call).get()[2]
+        (cause_name,) = term.component.argument_data_names("cause")
         coords[f"{cause_name}_dim"] = levels
     elif levels:
         coords[f"{term.name}_dim"] = levels

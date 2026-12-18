@@ -31,21 +31,6 @@ class FigureConfig:
     wrap: int | None = None
     theme: dict[str, Any] | None = None
 
-    @staticmethod
-    def from_kwargs(kwargs: dict[str, Any] | None = None) -> FigureConfig:
-        """Create a FigureConfig from a dictionary of keyword arguments.
-
-        Parameters
-        ----------
-        kwargs : dict or None
-            A dictionary of figure-level arguments.
-
-        Returns
-        -------
-        FigureConfig
-        """
-        return FigureConfig(**(kwargs or {}))
-
 
 @dataclass(frozen=True)
 class SubplotConfig:
@@ -161,7 +146,7 @@ class PlottingConfig:
         """
         return PlottingConfig(
             subplot=SubplotConfig.from_params(var_names, subplot_kwargs),
-            figure=FigureConfig.from_kwargs(fig_kwargs),
+            figure=FigureConfig(**(fig_kwargs or {})),
         )
 
 

@@ -32,8 +32,8 @@ def assert_competing_risks_model(actual, expected, **parameter_values):
     assert actual.named_vars_to_dims == expected.named_vars_to_dims
     assert response.ndim == 1
     assert observed is actual["time_data"]
-    assert response.owner.inputs[-3] is actual["status_data"]
-    assert response.owner.inputs[-2] is actual["cause_data"]
+    assert response.owner.inputs[-3] is actual["time__status_data"]
+    assert response.owner.inputs[-2] is actual["time__cause_data"]
     assert_models_equivalent(actual, expected)
 
     # Build both log-likelihood graphs and substitute fixed data and parameter values.
@@ -85,8 +85,8 @@ class TestExponential(ModelComparison):
 
         with model:
             observed = pm.Data("time_data", time, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
-            cause_data = pm.Data("cause_data", cause, dims="__obs__")
+            status_data = pm.Data("time__status_data", status, dims="__obs__")
+            cause_data = pm.Data("time__cause_data", cause, dims="__obs__")
             x_data = pm.Data("x_data", x, dims="__obs__")
 
             slope = pm.Normal("x", np.zeros(2), np.full(2, slope_scale), dims="cause_dim")
@@ -153,8 +153,8 @@ class TestNonlinearPredictor(ModelComparison):
             x_name = "mu__x_data" if family == "exponential" else "lam__x_data"
             x_data = pm.Data(x_name, x, dims="__obs__")
             observed = pm.Data("time_data", time, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
-            cause_data = pm.Data("cause_data", cause, dims="__obs__")
+            status_data = pm.Data("time__status_data", status, dims="__obs__")
+            cause_data = pm.Data("time__cause_data", cause, dims="__obs__")
 
             rate_slope = pm.Normal("rate_z", np.float64(0), np.float64(1), shape=())
             rate_intercept = pm.Normal("rate_Intercept", np.float64(0), np.float64(1), shape=())
@@ -250,8 +250,8 @@ class TestWeibull(ModelComparison):
 
         with model:
             observed = pm.Data("time_data", time, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
-            cause_data = pm.Data("cause_data", cause, dims="__obs__")
+            status_data = pm.Data("time__status_data", status, dims="__obs__")
+            cause_data = pm.Data("time__cause_data", cause, dims="__obs__")
             age_data = pm.Data("age_c_data", age, dims="__obs__")
             sex_data = pm.Data("sex_data", sex, dims="__obs__")
             treatment_data = pm.Data(
@@ -329,8 +329,8 @@ class TestWeibullPH(ModelComparison):
 
         with model:
             observed = pm.Data("time_data", time, dims="__obs__")
-            status_data = pm.Data("status_data", status, dims="__obs__")
-            cause_data = pm.Data("cause_data", cause, dims="__obs__")
+            status_data = pm.Data("time__status_data", status, dims="__obs__")
+            cause_data = pm.Data("time__cause_data", cause, dims="__obs__")
             age_data = pm.Data("age_decades_data", age, dims="__obs__")
 
             slope = pm.Normal("age_decades", np.zeros(2), np.full(2, 0.5), dims="cause_dim")

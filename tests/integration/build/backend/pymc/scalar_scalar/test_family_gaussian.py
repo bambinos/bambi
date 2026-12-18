@@ -3013,7 +3013,7 @@ class TestCensoring(ModelComparison):
 
         with model:
             readings = pm.Data("accel_data", accel, dims="__obs__")
-            codes = pm.Data("status_data", status, dims="__obs__")
+            codes = pm.Data("accel__status_data", status, dims="__obs__")
 
             intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
 
@@ -3057,8 +3057,8 @@ class TestTwoSidedTruncation(ModelComparison):
         with model:
             age_data = pm.Data("age_data", age, dims="__obs__")
             observed = pm.Data("bmi_data", bmi, dims="__obs__")
-            lb = pm.Data("lb_data", lower, dims="__obs__")
-            ub = pm.Data("ub_data", upper, dims="__obs__")
+            lb = pm.Data("bmi__lb_data", lower, dims="__obs__")
+            ub = pm.Data("bmi__ub_data", upper, dims="__obs__")
 
             slope = pm.Normal("age", np.float64(0), slope_scale, shape=())
             intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
@@ -3153,7 +3153,7 @@ class TestFrequencyWeights(ModelComparison):
         with model:
             x_data = pm.Data("y2_data", x, dims="__obs__")
             observed = pm.Data("y1_data", y, dims="__obs__")
-            weights = pm.Data("reps_data", reps, dims="__obs__")
+            weights = pm.Data("y1__weights_data", reps, dims="__obs__")
 
             slope = pm.Normal("y2", np.float64(0), np.float64(1), shape=())
             intercept = pm.Normal("Intercept", np.float64(0), np.float64(2), shape=())
@@ -3393,7 +3393,7 @@ class TestRowwiseTruncation(ModelComparison):
                 "cat2_data", contrast[:, None], dims=("__obs__", "cat2_dim_reduced")
             )
             observed = pm.Data("y1_data", y, dims="__obs__")
-            lb = pm.Data("lower_limit_data", lower_limit, dims="__obs__")
+            lb = pm.Data("y1__lb_data", lower_limit, dims="__obs__")
 
             beta_x = pm.Normal("y2", np.float64(0), scales[0], shape=())
             beta_contrast = pm.Normal("cat2", np.zeros(1), scales[1:2], dims="cat2_dim_reduced")
@@ -3771,7 +3771,7 @@ class TestWeightedNonlinearMissing(ModelComparison):
             z_data = pm.Data("a_z_data", z, dims="__obs__")
             x_data = pm.Data("mu__x_data", x, dims="__obs__")
             observed = pm.Data("y_data", y, dims="__obs__")
-            weights_data = pm.Data("w_data", weights, dims="__obs__")
+            weights_data = pm.Data("y__weights_data", weights, dims="__obs__")
 
             slope = pm.Normal("a_z", np.float64(0), np.float64(2), shape=())
             intercept = pm.Normal("a_Intercept", np.float64(0), np.float64(2), shape=())

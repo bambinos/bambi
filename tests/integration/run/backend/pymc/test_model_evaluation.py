@@ -317,7 +317,7 @@ def test_compute_log_prior_inplace(built_model_draws, existing):
 
 
 def test_r2_computes_missing_response_parameter_from_posterior(sleepstudy):
-    """Test Bayesian R^2 computes and stores mu when absent from posterior."""
+    """Compute Bayesian R^2 from coefficients without adding mu to the posterior."""
 
     data = sleepstudy.query("Subject == 308 and Days < 4")
     model = bmb.Model("Reaction ~ Days", data, center_predictors=False)
@@ -330,14 +330,15 @@ def test_r2_computes_missing_response_parameter_from_posterior(sleepstudy):
         }
     )
     idata = xr.DataTree.from_dict({"posterior": posterior})
+    original = idata.copy(deep=True)
     expected_mu = np.array([[250, 255, 260, 265], [245, 255, 265, 275]])
     mean_variance = np.var(expected_mu, axis=1, ddof=1)
     expected_r2 = mean_variance / (mean_variance + [25, 64])
 
     result = model.r2_score(idata, summary=False)
 
-    np.testing.assert_allclose(idata.posterior["mu"].isel(chain=0), expected_mu)
     np.testing.assert_allclose(result, expected_r2)
+    xr.testing.assert_identical(idata, original)
 
 
 _FREE_LOCATION = bmb.Prior("Normal", mu=2, sigma=0.5)

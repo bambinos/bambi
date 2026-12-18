@@ -1,6 +1,3 @@
-import numpy as np
-import xarray as xr
-
 from bambi.families.link import LINKS, Link
 from bambi.families.types import ParamSpec, ResponseType
 
@@ -124,59 +121,10 @@ class Family:
         priors = {k: v for k, v in priors.items() if k in self.auxiliary_parameters}
         self.default_priors.update(priors)
 
-    def conditional_moments(self, model, posterior):
-        r"""Get the conditional mean and variance of the response
-
-        Computes the mean and the variance of the response conditional on the parameters,
-        $E(Y \mid \theta)$ and $\mathrm{Var}(Y \mid \theta)$, for every posterior
-        draw and observation. This is used, for example, to compute the Bayesian $R^2$.
-
-        Parameters
-        ----------
-        model : bambi.Model
-            The model
-        posterior : xr.Dataset
-            The xarray dataset that contains the draws for all the parameters in the posterior.
-            It must contain the parameters of the response distribution for the original data.
-
-        Returns
-        -------
-        tuple of xr.DataArray
-            The conditional mean and the conditional variance of the response.
-
-        Raises
-        ------
-        NotImplementedError
-            If the conditional moments are not implemented or not defined for the family.
-        """
-        params = {}
-        for param in self.likelihood.params:
-            parameter = model.parameters[param]
-            var_name = parameter.label
-            if var_name in posterior:
-                params[param] = posterior[var_name]
-            elif isinstance(getattr(parameter, "prior", None), (int, float)):
-                params[param] = xr.DataArray(float(parameter.prior))
-            else:
-                raise ValueError(
-                    f"The parameter '{var_name}' was not found in the posterior. "
-                    "Use `model.predict(idata, kind='response_params')` first."
-                )
-
-        if model.response_term.is_binomial:
-            trials = model.response_term.data[:, 1]
-            if posterior.sizes.get("__obs__", len(trials)) != len(trials):
-                raise ValueError(
-                    "Binomial R² requires posterior predictions for the original observations."
-                )
-            params["n"] = xr.DataArray(np.asarray(trials, dtype=float), dims="__obs__")
-
-        return self.moments(params)
-
     def moments(self, params):  # pylint: disable=unused-argument
         """Compute the conditional mean and variance of the response
 
-        Families that support the Bayesian $R^2$ override this method.
+        Families that provide conditional moments override this method.
 
         Parameters
         ----------

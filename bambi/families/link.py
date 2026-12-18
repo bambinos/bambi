@@ -141,7 +141,8 @@ class Link:
         `inverse_link` must be specified.
     link : function or None, optional
         A function that maps the response to the linear predictor. Known as the :math:`g` function
-        in GLM jargon. It is optional for custom links because Bambi does not currently use it.
+        in GLM jargon. For custom links, supply it to use `average_scale="link"` in
+        `bambi.interpret`.
     inverse_link : function or None, optional
         A function that maps the linear predictor to the response. Known as the :math:`g^{-1}`
         function in GLM jargon. For custom links, it must be compatible with the active backend,

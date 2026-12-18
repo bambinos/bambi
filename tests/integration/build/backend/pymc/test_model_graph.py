@@ -375,4 +375,4 @@ def test_custom_binomial_receives_trials_and_successes(data_beetle):
 
     pm_model = model.backend.model
     assert received["observed"] is pm_model["y_data"]
-    assert received["n"] is pm_model["n_data"]
+    assert received["n"] is pm_model["y__trials_data"]
