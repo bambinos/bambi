@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 import bambi as bmb
-from bambi.backend.pymc.terms.group_specific import NONCENTERED_DISTRIBUTIONS
+from bambi.backend.pymc.terms.coefs import NONCENTERED_DISTRIBUTIONS
 from bambi.terms import CommonTerm, GroupSpecificTerm, InterceptTerm, ResponseTerm
 
 

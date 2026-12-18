@@ -20,8 +20,9 @@ class Prior:
         A callable that returns a valid PyMC distribution. The signature must contain `name`,
         `dims`, and `shape`, as well as its own keyworded arguments.
     noncentered : bool or None, optional
-        Per-prior override for non-centered parameterization on a group-specific term.
-        `None` (default) inherits `Model.noncentered`; `True`/`False` overrides it.
+        Whether to use the non-centered parameterization for the coefficients of a term.
+        By default (`None`), common terms use centered coefficients and group-specific terms
+        inherit `Model.noncentered`.
     kwargs : dict
         Optional keywords specifying the parameters of the named distribution.
     """
