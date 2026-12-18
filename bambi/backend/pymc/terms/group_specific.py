@@ -4,26 +4,13 @@ import pytensor.tensor as pt
 
 from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
+from bambi.backend.pymc.terms.coefs import build_coefficient_rv
 from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
-from bambi.backend.pymc.utils import get_distribution_from_prior, loc_scale_transform
 from bambi.parameters import Marginal
 from bambi.priors import Prior
 from bambi.families.types import ParamSpec
-
-# LocScaleTransform expects location and scale as the last two inputs of the PyMC RV.
-# The following distributions support it.
-NONCENTERED_DISTRIBUTIONS = {
-    "Normal": pm.Normal,
-    "StudentT": pm.StudentT,
-    "Laplace": pm.Laplace,
-    "Cauchy": pm.Cauchy,
-    "Logistic": pm.Logistic,
-    "Gumbel": pm.Gumbel,
-    "Moyal": pm.Moyal,
-    "SkewStudentT": pm.SkewStudentT,
-}
 
 
 def build_group_specific_term_dot(
@@ -175,22 +162,5 @@ def build_distribution(
         else:
             kwargs[name] = shape_prior_arg(value, shape)
 
-    dist = get_distribution_from_prior(prior)
     effective_noncentered = prior.noncentered if prior.noncentered is not None else noncentered
-
-    if effective_noncentered and any(isinstance(v, pt.TensorVariable) for v in kwargs.values()):
-        if dist not in NONCENTERED_DISTRIBUTIONS.values():
-            raise NotImplementedError(
-                f"Non-centered parametrization is not supported for {prior.name} priors. "
-                f"Supported priors are {', '.join(NONCENTERED_DISTRIBUTIONS)}. "
-                "Set noncentered=False on the prior."
-            )
-        with model:
-            rv = dist(label, **kwargs, dims=dims, transform=loc_scale_transform)
-        model.__bambi_attrs__["offset_terms"].append(label)
-        return rv
-
-    with model:
-        rv = dist(label, **kwargs, dims=dims)
-
-    return rv
+    return build_coefficient_rv(prior, label, kwargs, dims, effective_noncentered, model)

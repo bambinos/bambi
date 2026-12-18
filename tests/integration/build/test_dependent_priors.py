@@ -334,6 +334,21 @@ def test_invalid_mixed_block(group_data, prior, message):
 
 
 @pytest.mark.parametrize(
+    ("noncentered", "center", "expected"),
+    [(None, False, []), (False, False, []), (True, False, ["Intercept", "x"]), (True, True, ["x"])],
+)
+def test_noncentered_common_terms(group_data, noncentered, center, expected):
+    """Common terms opt into offsets unless centering the predictors requires a shifted intercept."""
+    prior = bmb.Prior("Normal", noncentered=noncentered, mu=0, sigma=bmb.Param("tau"))
+    priors = {"Intercept": prior, "x": prior, "tau": bmb.Prior("HalfNormal", sigma=1)}
+    model = bmb.Model("z ~ x", group_data, priors=priors, center_predictors=center)
+
+    model.build()
+
+    assert sorted(model.backend.model.__bambi_attrs__["offset_terms"]) == expected
+
+
+@pytest.mark.parametrize(
     ("distribution", "kwargs", "ranks"),
     [
         ("Normal", {"sigma": 1}, [0, 0]),

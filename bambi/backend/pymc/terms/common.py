@@ -4,6 +4,7 @@ import pytensor.tensor as pt
 from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
+from bambi.backend.pymc.terms.coefs import build_coefficient_rv
 from bambi.backend.pymc.terms.intercept import build_centered_intercept
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
@@ -74,10 +75,12 @@ def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.
             value = shape_prior_arg(value, param_shape)
         kwargs[name] = value
 
-    with model:
-        if offset is not None:
+    if offset is not None:
+        with model:
             return build_centered_intercept(term, dist, kwargs, coords, offset)
-        return dist(term.label, **kwargs, dims=tuple(coords))
+
+    noncentered = bool(term.prior.noncentered)
+    return build_coefficient_rv(term.prior, term.label, kwargs, tuple(coords), noncentered, model)
 
 
 def build_common_term(
