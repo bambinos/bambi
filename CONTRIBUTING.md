@@ -27,8 +27,7 @@ Write issues, PR descriptions, discussion posts, and comments in your own words.
 While you may use AI to improve clarity, translate your text, or challenge your reasoning,
 you should always be the one engaging with reviewers and answering their questions.
 
-As maintainers, we know how to use AI tools. If we want an agent's opinion, we can ask it directly.
-What we need from you is your experience with Bambi and your judgment.
+Don't be a meat-proxy. We can easily get an agent's opinion if we want; what we need from you is your experience with Bambi and your own judgment and opinions.
 Relaying an agent's replies leaves us to reconstruct what happened and verify its claims.
 
 - In an issue, describe what you tried and how the problem affects your work.
