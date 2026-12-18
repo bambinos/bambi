@@ -418,3 +418,43 @@ def test_sparse_categorical_prediction_uses_fitted_donors_for_missing_groups(mon
 
     # Missing groups reuse the effects of one of the fitted groups.
     assert np.isclose(probabilities[1], expected).all(axis=1).any()
+
+
+@pytest.mark.parametrize("factor", ["g", "g:h"])
+@pytest.mark.parametrize("sparse", [False, True])
+def test_missing_groups_with_interaction(group_data, monkeypatch, factor, sparse):
+    """Missing groups use the donor's coefficient for the observed interaction levels."""
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse)
+    data = group_data.assign(h=group_data.d)
+    model = bmb.Model(f"z ~ 0 + (0 + c:d|{factor})", data)
+    model.build()
+    draws = model.prior_predictive(draws=8, random_seed=12)["prior"].dataset
+    # Give every possible donor the same distinct value for each interaction cell.
+    draws[f"c:d|{factor}"].values[:] = [[1, 2], [3, 4], [5, 6]]
+    idata = xr.DataTree.from_dict({"posterior": draws})
+    new = data.iloc[::2].assign(g=[None, None, "a", None, "new", None])
+
+    pred = model.predict(idata, data=new, random_seed=45, inplace=False).predictions["mu"]
+
+    expected = np.broadcast_to([1, 2, 3, 4, 6], (1, 8, 5))
+    np.testing.assert_allclose(pred.values[..., [0, 1, 2, 3, 5]], expected)
+    assert np.isfinite(pred.values[..., 4]).all()
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_missing_groups_with_interaction_and_categorical_response(group_data, monkeypatch, sparse):
+    """Summing over interaction levels preserves the category logits for each donor."""
+    monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse)
+    data = group_data.assign(y=["a", "b", "c"] * 4)
+    model = bmb.Model("y ~ 0 + (0 + c:d|g)", data, family="categorical")
+    model.build()
+    draws = model.prior_predictive(draws=4, random_seed=12)["prior"].dataset
+    logits = np.arange(12).reshape(6, 2) / 4
+    draws["c:d|g"].values[:] = logits.reshape(3, 2, 2)
+    idata = xr.DataTree.from_dict({"posterior": draws})
+    new = data.iloc[::2].assign(g=None)
+
+    pred = model.predict(idata, data=new, random_seed=45, inplace=False).predictions["p"]
+
+    expected = softmax(np.column_stack([np.zeros(6), logits]), axis=-1)
+    np.testing.assert_allclose(pred.values, np.broadcast_to(expected, (1, 4, 6, 3)))

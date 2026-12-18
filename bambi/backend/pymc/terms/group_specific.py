@@ -12,6 +12,52 @@ from bambi.priors import Prior
 from bambi.families.types import ParamSpec
 
 
+def flatten_group_axes(coefficients: pt.Variable, factor_ndim: int) -> pt.Variable:
+    """Index crossed factors by a single group code, keeping expression and response axes.
+
+    In `(0 + c | g:h)`, each observation belongs to a group defined by a pair of
+    levels of `g` and `h`. Formulae returns one group index per observation.
+    It numbers the pairs from zero, cycling through all levels of `h` for each level of `g`.
+    With two levels of `g` and three of `h`, the indices are
+
+        (A, x)  (A, y)  (A, z)  (B, x)  (B, y)  (B, z)
+           0       1       2       3       4       5
+
+    The coefficient array has separate axes for `g` and `h`, so the coefficients
+    for `(B, y)` are at `coefficients[1, 1]`. Flattening those axes in the same
+    order puts them at `flat[4]` and lets us select the coefficients for all
+    observations at once with `flat[group_index]`.
+
+    With three levels of `c` and two response contrasts, the shape changes from
+    `(2, 3, 3, 2)` to `(6, 3, 2)`. Each group keeps its full `(3, 2)` array.
+    """
+    if factor_ndim == 1:
+        return coefficients
+    # Two crossed factors and one expression axis, with G = G1 * G2:
+    # (G1, G2, C)    -> (G, C)
+    # (G1, G2, C, K) -> (G, C, K)
+    return coefficients.reshape((-1, *coefficients.shape[factor_ndim:]))
+
+
+def sparse_coefficient_block(coefficients: pt.Variable, is_univariate: bool) -> pt.Variable:
+    """Match the columns of the sparse design matrix, keeping any response axis.
+
+    `is_univariate` is `True` when the linear predictor for the parameter being modeled
+    is scalar per observation, as for the mean of a Gaussian model. It is `False` when
+    the predictor has an output axis, as for the logits of a categorical model.
+
+    For `(0 + c | g)` with six groups and three levels of `c`, the design matrix has
+    18 columns, one per group and predictor level. With two response contrasts,
+    reshaping `(6, 3, 2)` to `(18, 2)` gives each design column one row of coefficients.
+    """
+    # For G groups and C expression columns, term j contributes q_j = G * C columns.
+    # Multivariate linear predictor: (G, C, K) -> (q_j, K)
+    # Univariate linear predictor:   (G, C)    -> (q_j, )
+    if is_univariate:
+        return coefficients.flatten()
+    return coefficients.reshape((-1, coefficients.shape[-1]))
+
+
 def build_group_specific_term_dot(
     term_info: GroupSpecificTermInfo, param_spec: ParamSpec, model: pm.Model
 ) -> pt.Variable:
@@ -41,14 +87,7 @@ def build_group_specific_term_dot(
         model=model,
     )
 
-    # If response is multivariate: (q, K)
-    # If response is univariate:   (q, )
-    if dims_output:
-        param_rv = param_rv.reshape((-1, param_rv.shape[-1]))
-    else:
-        param_rv = param_rv.flatten()
-
-    return param_rv
+    return sparse_coefficient_block(param_rv, is_univariate=not dims_output)
 
 
 def build_group_specific_term_idx(
@@ -98,11 +137,7 @@ def build_group_specific_term_idx(
         model=model,
     )
 
-    if len(dims_factor) > 1:
-        tail_shape = tuple(param_rv.shape[i] for i in range(len(dims_factor), param_rv.ndim))
-        param_rv = param_rv.reshape((-1, *tail_shape))
-
-    selected_param = param_rv[group_idx_data]
+    selected_param = flatten_group_axes(param_rv, len(dims_factor))[group_idx_data]
 
     if is_intercept:
         return selected_param, selected_param

@@ -14,8 +14,6 @@ from bambi.backend.pymc.parameters.conditional.prediction import (
     _build_new_non_group_specific_data,
     _build_new_sparse_group_specific_data,
     _build_sparse_group_specific_block,
-    _flatten_sparse_coefficient_block,
-    _get_sparse_term_coefficients,
     _new_group_specific_predictor,
     build_new_dense_conditional_parameter_data,
     build_new_sparse_conditional_parameter_data,
@@ -213,20 +211,6 @@ def test_new_grouped_hsgp_data_splits_predictors_and_group_indices():
     np.testing.assert_array_equal(result["gp_data"], [[1.0, 2.0], [3.0, 4.0]])
     np.testing.assert_array_equal(result["gp_by_idx"], [0, 1])
     assert result["gp_by_idx"].dtype.kind in "iu"
-
-
-def test_sparse_coefficient_flattening_keeps_response_axis():
-    """Sparse coefficient reshaping collapses factor/expression axes but not response axes."""
-    coefficients = pt.as_tensor_variable(np.arange(12).reshape(2, 3, 2))
-    np.testing.assert_array_equal(
-        _flatten_sparse_coefficient_block(coefficients, 2).eval(), np.arange(12).reshape(6, 2)
-    )
-    np.testing.assert_array_equal(
-        _get_sparse_term_coefficients(coefficients, False).eval(), np.arange(12).reshape(6, 2)
-    )
-    np.testing.assert_array_equal(
-        _get_sparse_term_coefficients(coefficients, True).eval(), np.arange(12)
-    )
 
 
 def test_new_group_predictor_uses_constant_intercept():
