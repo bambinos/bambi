@@ -25,11 +25,16 @@ def test_keyword_only_arguments(constructor):
 
 @pytest.mark.parametrize("constructor", [bmb.R2D2, bmb.R2D2M2])
 def test_default_hyperparameters(constructor):
-    """The defaults give a uniform prior for R2 and a concentration of one half."""
-    priors = constructor().get_hyperpriors(make_terms(x=1, c=2))
+    """Both priors enable scaling by default and fix that choice at construction."""
+    prior = constructor()
+
+    priors = prior.get_hyperpriors(make_terms(x=1, c=2))
 
     assert priors["R2"] == bmb.Prior("Beta", alpha=1, beta=1)
     assert priors["phi"] == bmb.Prior("Dirichlet", a=np.full(3, 0.5))
+    assert prior.scale is True
+    with pytest.raises(AttributeError, match="scale"):
+        prior.scale = False
 
 
 @pytest.mark.parametrize("constructor", [bmb.R2D2, bmb.R2D2M2])
@@ -123,5 +128,5 @@ def test_invalid_hyperparameters(name, value):
 
 def test_repr():
     """The representation shows the hyperparameters."""
-    expected = "R2D2M2(mean_r2=0.3, prec_r2=2, a=0.5, noncentered=True)"
+    expected = "R2D2M2(mean_r2=0.3, prec_r2=2, a=0.5, scale=True, noncentered=True)"
     assert repr(bmb.R2D2M2(mean_r2=0.3)) == expected

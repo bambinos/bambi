@@ -29,7 +29,9 @@ def test_scales_allocate_the_explained_variance(group_data):
     scales = [draws[f"{name}_scale"] for name in ("x", "c", "1|g", "x|g")]
     actual = np.dstack(scales)
 
-    np.testing.assert_allclose(actual, expected)
+    x_std = np.std(group_data.x)
+    std = [x_std, np.std(group_data.c == "b"), np.std(group_data.c == "c"), 1, x_std]
+    np.testing.assert_allclose(actual * std, expected)
 
 
 def test_log_prior(group_data):

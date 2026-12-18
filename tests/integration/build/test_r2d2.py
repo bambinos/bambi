@@ -77,7 +77,7 @@ def test_parameterization(group_data, block, prior, noncentered, expected):
 def test_concentrations_follow_block_order(group_data):
     """Each concentration and its weight follow the block order even when the formula differs."""
     data = group_data.assign(y=group_data.x**2)
-    priors = {bmb.Block("z", "x"): bmb.R2D2(a=[1, 10])}
+    priors = {bmb.Block("z", "x"): bmb.R2D2(a=[1, 10], scale=False)}
     model = bmb.Model("y ~ x + z", data, priors=priors)
 
     model.build()
@@ -128,13 +128,15 @@ def test_matrix_term_scales(group_data):
     assert graph.named_vars_to_dims["sensors|c_scale"] == ("sensors_dim",)
     phi = np.array([0.1, 0.2, 0.3, 0.4])
     givens = {graph["phi"]: phi, graph["R2"]: 0.5, graph["sigma"]: 1.0}
-    np.testing.assert_allclose(graph["sensors_scale"].eval(givens), np.sqrt(phi[:2]))
-    np.testing.assert_allclose(graph["sensors|c_scale"].eval(givens), np.sqrt(phi[2:]))
+    std = data[["x", "z"]].to_numpy().std(axis=0)
+    np.testing.assert_allclose(graph["sensors_scale"].eval(givens), np.sqrt(phi[:2]) / std)
+    np.testing.assert_allclose(graph["sensors|c_scale"].eval(givens), np.sqrt(phi[2:]) / std)
 
 
 def test_separate_grouping_factors(group_data):
     """Two grouping factors share one allocation with one weight per slope or intercept."""
-    model = bmb.Model("z ~ x + (x | g) + (1 | c)", group_data, priors={ALL: bmb.R2D2M2()})
+    priors = {ALL: bmb.Prior("R2D2M2", scale=False)}
+    model = bmb.Model("z ~ x + (x | g) + (1 | c)", group_data, priors=priors)
 
     model.build()
 
@@ -167,13 +169,19 @@ def test_excluded_group_intercept(group_data):
 
 def test_fixed_sigma(group_data):
     """A fixed residual standard deviation sets the coefficient scale directly."""
-    model = bmb.Model("z ~ x", group_data, priors={COMMON: bmb.R2D2(), "sigma": 3.0})
+    priors = {COMMON: bmb.R2D2(), "sigma": 3.0}
+    model = bmb.Model("z ~ x", group_data, priors=priors, auto_scale=False)
+
+    factors = model.parameters["mu"].blocks[COMMON].prior.scale_factors
+    np.testing.assert_allclose(factors["x"], 1 / np.std(group_data.x))
+    assert not priors[COMMON].scale_factors
 
     model.build()
 
     graph = model.backend.model
     assert graph["sigma"] not in graph.free_RVs
-    np.testing.assert_allclose(graph["x_scale"].eval({graph["R2"]: 0.5}), 3.0)
+    expected = 3.0 / np.std(group_data.x)
+    np.testing.assert_allclose(graph["x_scale"].eval({graph["R2"]: 0.5}), expected)
 
 
 def test_custom_sigma_prior(group_data):
@@ -186,7 +194,7 @@ def test_custom_sigma_prior(group_data):
     graph = model.backend.model
     assert isinstance(graph["sigma"].owner.op, pm.Exponential)
     givens = {graph["R2"]: 0.5, graph["sigma"]: 3.0}
-    np.testing.assert_allclose(graph["x_scale"].eval(givens), 3.0)
+    np.testing.assert_allclose(graph["x_scale"].eval(givens), 3.0 / np.std(group_data.x))
 
 
 def test_single_coefficient(group_data):
@@ -198,7 +206,7 @@ def test_single_coefficient(group_data):
     graph = model.backend.model
     assert "phi" not in graph
     givens = {graph["R2"]: 0.5, graph["sigma"]: 2.0}
-    np.testing.assert_allclose(graph["x_scale"].eval(givens), 2)
+    np.testing.assert_allclose(graph["x_scale"].eval(givens), 2 / np.std(group_data.x))
 
 
 @pytest.mark.parametrize(
@@ -212,7 +220,11 @@ def test_single_coefficient(group_data):
 def test_interaction_scales_follow_the_design_columns(group_data, formula, block, name, start):
     """Block order selects the weights and design order assigns them to interaction levels."""
     phi = np.arange(1, 8) / 28
-    model = bmb.Model(formula, group_data, priors={block: bmb.R2D2M2()})
+    # Leave the last interaction cell empty and make the first one more frequent.
+    data = group_data.copy()
+    data.loc[(data.c == "c") & (data.d == "v"), ["c", "d"]] = ["a", "u"]
+    with pytest.warns(RuntimeWarning, match=r"1 column\(s\) with std=0"):
+        model = bmb.Model(formula, data, priors={block: bmb.R2D2M2()})
     model.set_alias({"phi": "allocation"})
 
     model.build()
@@ -223,7 +235,10 @@ def test_interaction_scales_follow_the_design_columns(group_data, formula, block
     assert scale.name not in model.parameter_graph.nodes
     values = scale.eval({graph["allocation"]: phi, graph["R2"]: 0.5, graph["sigma"]: 2.0})
     expected = 2 * np.sqrt(phi[start : start + 6]).reshape(3, 2)
-    np.testing.assert_allclose(values, expected)
+    p = np.array([[4, 2], [2, 2], [2, 0]]) / len(data)
+    std = np.sqrt(p * (1 - p))
+    std[2, 1] = 1
+    np.testing.assert_allclose(values, expected / std)
 
 
 def test_single_column_keeps_its_coordinate(group_data):
@@ -239,7 +254,7 @@ def test_single_column_keeps_its_coordinate(group_data):
     assert graph.named_vars_to_dims["contrast_scale"] == ("d_dim_reduced",)
     assert graph.coords["d_dim_reduced"] == ("v",)
     values = graph["contrast_scale"].eval({graph["explained"]: 0.5, graph["residual"]: 2.0})
-    np.testing.assert_array_equal(values, [2.0])
+    np.testing.assert_array_equal(values, [2.0 / np.std(group_data.d == "v")])
 
 
 def test_block_summary_uses_term_aliases(group_data):

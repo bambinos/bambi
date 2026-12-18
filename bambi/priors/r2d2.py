@@ -15,7 +15,7 @@ class R2D2:
 
         R2      ~ Beta(alpha, beta)
         phi     ~ Dirichlet(a)
-        beta[j] ~ Normal(0, sigma * sqrt(phi[j] * R2 / (1 - R2)))
+        beta[j] ~ Normal(0, sigma * sqrt(phi[j] * R2 / (1 - R2)) / s[j])
 
     Use a single block for the mean of a Gaussian model with the identity link and
     no formula for the residual standard deviation `sigma`. The common intercept
@@ -36,16 +36,22 @@ class R2D2:
         Concentration of the Dirichlet distribution, either one value for all the design columns
         of the block or one value per column, in selection order. Smaller values concentrate the
         explained variance in fewer coefficients. Defaults to 0.5.
+    scale : bool, optional
+        By default (`True`), divide each slope's prior scale by the standard deviation
+        `s[j]` of its design column, including dummy variables and interactions.
+        Set `scale=False` to use `s[j] = 1` for all columns. This setting is independent
+        of `Model.auto_scale`.
     noncentered : bool, optional
         Whether to use the non-centered parameterization for all coefficients in the block.
         Defaults to `True`.
 
     Notes
     -----
-    Bambi uses the predictors on the scale supplied in the formula. Use `scale(x)` for
-    continuous predictors measured in different units. With standardized predictors,
-    `R2 / (1 - R2)` sets the ratio of the block's expected variance to the residual
-    variance. The realized fraction of variance explained can differ from `R2`.
+    Scaling adjusts the prior and leaves the predictors and coefficients in the units
+    specified in the formula. Bambi computes each standard deviation from the training
+    data with `ddof=0`. For a constant column, Bambi warns and uses `s[j] = 1`.
+    With `scale=False`, use predictors on comparable scales. The realized fraction of
+    variance explained can differ from `R2`.
 
     The posterior includes `R2` and the scale of each term's coefficients. For a term named
     or aliased `x`, look for `x_scale`. Each scale has the dimensions of its predictor.
@@ -73,7 +79,15 @@ class R2D2:
     required_parameters = ("sigma",)
 
     def __init__(
-        self, *, mean_r2=None, prec_r2=None, alpha=None, beta=None, a=0.5, noncentered=True
+        self,
+        *,
+        mean_r2=None,
+        prec_r2=None,
+        alpha=None,
+        beta=None,
+        a=0.5,
+        scale=True,
+        noncentered=True,
     ):
         if alpha is None and beta is None:
             mean_r2 = 0.5 if mean_r2 is None else mean_r2
@@ -102,13 +116,22 @@ class R2D2:
         self.alpha = alpha
         self.beta = beta
         self.a = a
+        self._scale = bool(scale)
+        self.scale_factors = {}
         self.noncentered = noncentered
 
     def __repr__(self):
         args = ", ".join(
-            f"{name}={value}" for name, value in vars(self).items() if value is not None
+            f"{name.removeprefix('_')}={value}"
+            for name, value in vars(self).items()
+            if value is not None and name != "scale_factors"
         )
         return f"{type(self).__name__}({args})"
+
+    @property
+    def scale(self):
+        """Whether to scale slope priors by predictor standard deviations. Read-only."""
+        return self._scale
 
     def validate(self, parameter, terms):
         """Check that the block is compatible with the model.
@@ -185,8 +208,8 @@ class R2D2M2(R2D2):
 
         R2        ~ Beta(alpha, beta)
         phi       ~ Dirichlet(a)
-        beta[j]   ~ Normal(0, sigma * sqrt(phi[j] * R2 / (1 - R2)))
-        u[k, g]   ~ Normal(0, sigma * sqrt(phi[k] * R2 / (1 - R2)))
+        beta[j]   ~ Normal(0, sigma * sqrt(phi[j] * R2 / (1 - R2)) / s[j])
+        u[k, g]   ~ Normal(0, sigma * sqrt(phi[k] * R2 / (1 - R2)) / s[k])
 
     All the groups `g` of a varying coefficient `k` share one component of `phi`, so their number
     does not change the prior.
@@ -196,8 +219,9 @@ class R2D2M2(R2D2):
 
     Notes
     -----
-    Use the same model and predictor scaling conventions as for `R2D2`. In particular,
-    Bambi uses the predictors on the scale supplied in the formula.
+    As in `R2D2`, `scale=True` by default. Each varying slope uses the standard deviation
+    of its predictor across all observations, shared by all groups. Varying intercepts
+    always use `s[k] = 1`.
 
     Examples
     --------

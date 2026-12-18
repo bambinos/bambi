@@ -12,6 +12,7 @@ from bambi.families.builtin import (
 )
 from bambi.parameters import MarginalParameter
 from bambi.priors.prior import Prior
+from bambi.priors.r2d2 import R2D2
 from bambi.utils import interaction_axes
 
 _NORMAL_STD = 2.5
@@ -213,6 +214,24 @@ def _scale_smooth_term_normal(term, response_std, intercept_stats):
 
 
 def scale_priors(model):
+    main_parameter = model.parameters[model.family.likelihood.parent]
+
+    # R2D2 controls predictor scaling independently of the model's automatic priors.
+    for block in main_parameter.blocks.values():
+        prior = block.prior
+        if isinstance(prior, R2D2):
+            for name in block.names:
+                term = main_parameter.terms[name]
+                if prior.scale and term.kind != "intercept":
+                    prior.scale_factors[name] = _safe_inverse_std(
+                        term.predictor, axis=0, context=f"term '{name}'"
+                    )
+                else:
+                    prior.scale_factors[name] = np.ones(term.predictor.shape[1:])
+
+    if not model.auto_scale:
+        return
+
     if isinstance(model.family, (Gaussian, StudentT)):
         response = model.response_term
         observed = response.data
@@ -234,7 +253,6 @@ def scale_priors(model):
     # Scale marginal parameters
     _scale_marginal_parameters(model, response_std)
 
-    main_parameter = model.parameters[model.family.likelihood.parent]
     if main_parameter.is_nonlinear:
         return
 

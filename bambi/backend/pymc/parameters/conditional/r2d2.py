@@ -47,7 +47,8 @@ def build_r2d2_block(
             weights = phi[start]
         start = stop
 
-        scale = sigma * pt.sqrt(variance_ratio * weights)
+        scale_factor = np.reshape(block.prior.scale_factors[name], shape)
+        scale = sigma * pt.sqrt(variance_ratio * weights) * scale_factor
         scale = pm.Deterministic(f"{label}_scale", scale, dims=tuple(expr_coords), model=model)
         dims = (*factor_coords, *expr_coords)
         build_coefficient_rv(

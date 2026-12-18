@@ -814,8 +814,7 @@ class Model:  # pylint: disable=too-many-public-methods
             for args, key in quantity.prior_references:
                 args[key] = nodes[args[key].name]
 
-        if self.auto_scale:
-            scale_priors(self)
+        scale_priors(self)
 
     def _check_prior_names(self, priors, nodes):
         """Report names in `priors` that don't match any term or parameter."""
