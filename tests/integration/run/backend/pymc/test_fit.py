@@ -356,3 +356,27 @@ def test_fit_only_registers_requested_offsets(mock_pymc_sample, sleepstudy):
         retained.posterior["1|Subject_offset"],
         retained.posterior["1|Subject"] / retained.posterior["1|Subject_sigma"],
     )
+
+
+@pytest.mark.real_sampling
+def test_fit_var_names(data_random_n100):
+    """fit(var_names=...) keeps only the requested posterior variables."""
+    model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
+    result = model.fit(
+        chains=1, draws=20, tune=20, random_seed=1234, var_names=["continuous2"]
+    )
+    assert set(result.posterior.data_vars) == {"continuous2"}
+
+
+def test_fit_var_names_unknown(data_random_n100):
+    """Unknown var_names raise instead of silently sampling everything."""
+    model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
+    with pytest.raises(ValueError, match="not sampled by default"):
+        model.fit(chains=1, draws=20, tune=20, var_names=["mu"])
+
+
+def test_fit_var_names_rejected_for_vi(data_random_n100):
+    """var_names is MCMC-only and says so for VI."""
+    model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
+    with pytest.raises(ValueError, match="only supported for MCMC"):
+        model.fit(inference_method="vi", var_names=["continuous2"])

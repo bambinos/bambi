@@ -166,6 +166,7 @@ class PyMCModel:
         discard_tuned_samples=True,
         omit_offsets=True,
         include_response_params=False,
+        var_names=None,
         inference_method=None,
         init="auto",
         n_init=50000,
@@ -188,6 +189,12 @@ class PyMCModel:
         # Ensure the appropriate dependencies are installed for the selected inference method
         self._check_dependencies(inference_method)
 
+        if var_names is not None and inference_method in ("vi", "laplace"):
+            raise ValueError(
+                "'var_names' is only supported for MCMC inference methods, "
+                f"not for inference_method={inference_method!r}."
+            )
+
         # NOTE: Methods return different types of objects (idata, approximation, and dictionary)
         if inference_method == "vi":
             result = self._run_vi(omit_offsets=omit_offsets, random_seed=random_seed, **kwargs)
@@ -206,6 +213,7 @@ class PyMCModel:
                 discard_tuned_samples=discard_tuned_samples,
                 omit_offsets=omit_offsets,
                 include_response_params=include_response_params,
+                var_names=var_names,
                 init=init,
                 n_init=n_init,
                 random_seed=random_seed,
@@ -684,6 +692,7 @@ class PyMCModel:
         discard_tuned_samples,
         omit_offsets,
         include_response_params,
+        var_names,
         init,
         n_init,
         random_seed,
@@ -707,6 +716,18 @@ class PyMCModel:
                 param.label for param in self.spec.conditional_parameters.values()
             ]
             vars_to_sample = [var for var in vars_to_sample if var not in response_parameter_names]
+
+        if var_names is not None:
+            if isinstance(var_names, str):
+                var_names = [var_names]
+            unknown = [name for name in var_names if name not in vars_to_sample]
+            if unknown:
+                raise ValueError(
+                    f"'var_names' contains names that are not sampled by default: "
+                    f"{unknown}. Available names are {vars_to_sample}. Response "
+                    "parameters also require include_response_params=True."
+                )
+            vars_to_sample = [var for var in vars_to_sample if var in var_names]
 
         # pm.sample routes nuts settings via kwargs.pop("nuts", {}); only inject when provided
         # to avoid passing nuts=None which causes pm.sample's internal nuts_kwargs.copy() to fail.
