@@ -494,7 +494,7 @@ class TestCumulativeGroupedThreshold(ModelComparison):
             z = pm.Data("threshold_z_data", data["z"].to_numpy(), dims="__obs__")
             slope = pm.Normal("threshold_z", np.zeros(3), np.ones(3), dims="threshold_dim")
             indices = pm.Data("site__idx", codes.astype("int32"), dims="__obs__")
-            sigma = pm.HalfNormal("threshold_1|site_sigma", np.ones(3), dims="threshold_dim")
+            sigma = pm.HalfNormal("threshold_1|site_sigma", np.float64(1), dims="threshold_dim")
             effects = noncentered_normal(
                 "threshold_1|site", sigma, dims=("site_dim", "threshold_dim")
             )

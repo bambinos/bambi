@@ -98,7 +98,7 @@ class TestCategoricalEffectsWithSiteIntercepts(ModelComparison):
                 np.ones(coefficient_shape),
                 dims=("group_dim", dim),
             )
-            sigma = pm.HalfNormal("1|site_sigma", np.ones(len(columns)), dims=dim)
+            sigma = pm.HalfNormal("1|site_sigma", np.float64(1), dims=dim)
             intercepts = noncentered_normal("1|site", sigma, dims=site_dims)
 
             group_coefficients = coefficients.reshape((-1, len(columns)))

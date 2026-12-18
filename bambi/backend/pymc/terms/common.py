@@ -4,7 +4,7 @@ import pytensor.tensor as pt
 from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
-from bambi.backend.pymc.terms.coefs import build_coefficient_rv
+from bambi.backend.pymc.terms.coefs import align_prior_arg, build_coefficient_rv
 from bambi.backend.pymc.terms.intercept import build_centered_intercept
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
@@ -38,22 +38,7 @@ def shape_prior_arg(
 ) -> np.ndarray | pt.Variable:
     if isinstance(value, pt.Variable):
         return pt.broadcast_to(value, shape)
-    if value.size == 1:
-        # A single numeric value applies to every coefficient, regardless of input rank.
-        return np.broadcast_to(value.reshape(()), shape)
-
-    if value.shape == shape:
-        return value
-
-    if value.size == np.prod(shape):
-        # Flat prior arguments are interpreted in the same coordinate order as the parameter.
-        return value.reshape(shape)
-
-    if value.shape == shape[: value.ndim]:
-        # Term-shaped prior arguments broadcast across response dimensions.
-        value = value.reshape((*value.shape, *(1 for _ in shape[value.ndim :])))
-
-    return np.broadcast_to(value, shape)
+    return np.broadcast_to(align_prior_arg(value, shape), shape)
 
 
 def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.Variable:

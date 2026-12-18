@@ -1,5 +1,6 @@
 """Tools to build the coefficients of common and group-specific terms."""
 
+import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
@@ -17,6 +18,28 @@ NONCENTERED_DISTRIBUTIONS = {
     "Moyal": pm.Moyal,
     "SkewStudentT": pm.SkewStudentT,
 }
+
+
+def align_prior_arg(value: np.ndarray, shape: tuple[int, ...], group_specific=False) -> np.ndarray:
+    """Align a prior argument without expanding axes shared by several coefficients."""
+    if value.size == 1:
+        return value.reshape(())
+
+    if value.shape == shape:
+        return value
+
+    if value.size == np.prod(shape):
+        # Flat arguments follow coordinate order, e.g. (G * C * K, ) -> (G, C, K).
+        return value.reshape(shape)
+
+    if not group_specific and value.shape == shape[: value.ndim]:
+        # Share column scales across K outputs, e.g. (C, ) -> (C, 1) for target (C, K).
+        return value.reshape(value.shape + (1,) * (len(shape) - value.ndim))
+
+    if np.broadcast_shapes(value.shape, shape) != shape:
+        raise ValueError(f"Cannot broadcast prior argument with shape {value.shape} to {shape}.")
+
+    return value
 
 
 def build_coefficient_rv(prior, label, kwargs, dims, noncentered, model: pm.Model) -> pt.Variable:

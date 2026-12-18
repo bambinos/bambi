@@ -1,5 +1,6 @@
 import numpy as np
 import pymc as pm
+import pytensor.tensor as pt
 import pytest
 
 from bambi.backend.pymc.terms.group_specific import build_distribution
@@ -77,20 +78,29 @@ class TestNoncenteredNormalLocation:
         assert effect.shape == (7, 2, 2)
         np.testing.assert_allclose(effect, offset * sigma[:, None, :])
 
-    def test_fixed_location(self, model):
-        """Apply the supplied location for each group and response category."""
-        location = np.array([[1.0, 2.0], [3.0, 4.0]])
+    @pytest.mark.parametrize(
+        ("location", "expected"),
+        [
+            (np.array([2, -4]), [[2, -4], [2, -4]]),
+            (pt.as_tensor_variable([[2.0, -4.0]]), [[2, -4], [2, -4]]),
+            (np.array([[2], [-4]]), [[2, 2], [-4, -4]]),
+            (np.array([[1, 2], [3, 4]]), [[1, 2], [3, 4]]),
+        ],
+    )
+    def test_fixed_location(self, model, location, expected):
+        """A vector indexes categories even when there are as many groups as categories."""
         prior = Prior("Normal", mu=location, sigma=Prior("HalfNormal", sigma=1))
 
         rv = build_distribution(
-            prior, "effect", ("group",), (), ("category",), True, {"sigma": "scale"}, model
+            prior, "effect", ("group",), ("category",), (), True, {"sigma": "scale"}, model
         )
         effect, offset, sigma = pm.draw(
             [rv, _offset(model, rv), model["effect_scale"]], draws=9, random_seed=2
         )
 
+        assert model.named_vars_to_dims["effect"] == ("group", "category")
         assert effect.shape == (9, 2, 2)
-        np.testing.assert_allclose(effect, location + offset * sigma[:, None, :])
+        np.testing.assert_allclose(effect, expected + offset * sigma[:, None, :])
 
     def test_location_hyperprior(self, model):
         """Share the location draw across groups for each response category."""

@@ -4,8 +4,7 @@ import pytensor.tensor as pt
 
 from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
-from bambi.backend.pymc.terms.coefs import build_coefficient_rv
-from bambi.backend.pymc.terms.common import shape_prior_arg
+from bambi.backend.pymc.terms.coefs import align_prior_arg, build_coefficient_rv
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
 from bambi.parameters import Marginal
@@ -159,8 +158,10 @@ def build_distribution(
         elif isinstance(value, Marginal):
             # A shared parameter already exists under its own name or alias.
             kwargs[name] = model[value.label]
+        elif isinstance(value, pt.Variable):
+            kwargs[name] = value
         else:
-            kwargs[name] = shape_prior_arg(value, shape)
+            kwargs[name] = align_prior_arg(value, shape, group_specific=bool(dims_factor))
 
     effective_noncentered = prior.noncentered if prior.noncentered is not None else noncentered
     return build_coefficient_rv(prior, label, kwargs, dims, effective_noncentered, model)
