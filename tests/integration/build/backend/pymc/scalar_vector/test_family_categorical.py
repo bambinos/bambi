@@ -158,6 +158,28 @@ class TestTreatmentInteraction(ModelComparison):
         return model
 
 
+@pytest.mark.parametrize(
+    "location", [np.arange(2.0)[:, None, None], np.arange(3.0)[:, None], np.arange(4.0)]
+)
+def test_group_prior_location_axes(group_data, location):
+    """Group, predictor and contrast locations align with their respective axes."""
+    data = group_data.assign(y=pd.Categorical(np.arange(len(group_data)) % 5))
+    prior = bmb.Prior("Normal", mu=location, sigma=bmb.Prior("HalfNormal", sigma=1))
+    model = bmb.Model("y ~ 0 + (0 + c|g)", data, family="categorical", priors={"c|g": prior})
+
+    model.build()
+
+    graph = model.backend.model
+    assert graph.named_vars_to_dims["c|g"] == ("g_dim", "c_dim", "y_dim_reduced")
+    assert graph.named_vars_to_dims["c|g_sigma"] == ("c_dim", "y_dim_reduced")
+    assert tuple(graph["c|g"].shape.eval()) == (2, 3, 4)
+    assert tuple(graph["c|g_sigma"].shape.eval()) == (3, 4)
+    actual = graph["c|g"].owner.inputs[-2].eval()
+    np.testing.assert_array_equal(
+        np.broadcast_to(actual, (2, 3, 4)), np.broadcast_to(location, (2, 3, 4))
+    )
+
+
 class TestTensorPrior(ModelComparison):
     data_fixture = "categorical_data"
 
@@ -275,12 +297,8 @@ class TestCommonGroupSlopes(ModelComparison):
                 "Intercept", zero, np.full(n_contrasts, intercept_scale), dims=contrast
             )
 
-            site_intercept_sd = pm.HalfNormal(
-                "1|site_sigma", np.full(n_contrasts, intercept_scale), dims=contrast
-            )
-            site_slope_sd = pm.HalfNormal(
-                "x|site_sigma", np.full(n_contrasts, slope_scale), dims=contrast
-            )
+            site_intercept_sd = pm.HalfNormal("1|site_sigma", intercept_scale, dims=contrast)
+            site_slope_sd = pm.HalfNormal("x|site_sigma", slope_scale, dims=contrast)
             site_intercepts = noncentered_normal("1|site", site_intercept_sd, dims=site_dims)
             site_slopes = noncentered_normal("x|site", site_slope_sd, dims=site_dims)
 
@@ -361,11 +379,9 @@ class TestCrossedSparseGroups(ModelComparison):
             common = pm.Normal(
                 "C(f)", np.zeros(factor_shape), np.ones(factor_shape), dims=factor_dims
             )
-            site_sigma = pm.HalfNormal("C(f)|site_sigma", np.ones(factor_shape), dims=factor_dims)
-            site_effects = pm.Normal(
-                "C(f)|site", np.zeros((len(sites), *factor_shape)), site_sigma, dims=site_dims
-            )
-            item_sigma = pm.HalfNormal("1|item_sigma", np.full(n_contrasts, 0.7), dims=contrast)
+            site_sigma = pm.HalfNormal("C(f)|site_sigma", np.float64(1), dims=factor_dims)
+            site_effects = pm.Normal("C(f)|site", np.float64(0), site_sigma, dims=site_dims)
+            item_sigma = pm.HalfNormal("1|item_sigma", np.float64(0.7), dims=contrast)
             item_effects = noncentered_normal("1|item", item_sigma, dims=item_dims)
 
             sparse_shape = pt.stack([model.dim_lengths["__obs__"], n_columns])
@@ -423,8 +439,8 @@ class TestNestedIntercepts(ModelComparison):
 
             slope = pm.Normal("x", zero, np.full(n_contrasts, slope_scale), dims=contrast)
             intercept = pm.Normal("Intercept", zero, intercept_scales, dims=contrast)
-            site_sigma = pm.HalfNormal("1|site_sigma", intercept_scales, dims=contrast)
-            item_sigma = pm.HalfNormal("1|site:item_sigma", intercept_scales, dims=contrast)
+            site_sigma = pm.HalfNormal("1|site_sigma", intercept_scale, dims=contrast)
+            item_sigma = pm.HalfNormal("1|site:item_sigma", intercept_scale, dims=contrast)
             site_intercepts = noncentered_normal("1|site", site_sigma, dims=site_dims)
             item_intercepts = noncentered_normal("1|site:item", item_sigma, dims=item_dims)
 

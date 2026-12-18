@@ -12,10 +12,7 @@ from bambi.backend.pymc.utils import loc_scale_transform
 
 def noncentered_normal(name, sigma, *, dims):
     """Define a reference Normal with PyMC's standardized sampling coordinates."""
-    model = pm.modelcontext(None)
-    dims = (dims,) if isinstance(dims, str) else dims
-    location = np.zeros(tuple(len(model.coords[dim]) for dim in dims))
-    return pm.Normal(name, location, sigma, dims=dims, transform=loc_scale_transform)
+    return pm.Normal(name, np.float64(0), sigma, dims=dims, transform=loc_scale_transform)
 
 
 def _has_custom_distribution(rv):

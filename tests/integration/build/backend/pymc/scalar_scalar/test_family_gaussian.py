@@ -584,7 +584,7 @@ class TestCenteredGroupIntercepts(ModelComparison):
 
             intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
             site_scale = pm.HalfNormal("1|site_sigma", intercept_scale, shape=())
-            site_intercepts = pm.Normal("1|site", np.zeros(len(sites)), site_scale, dims="site_dim")
+            site_intercepts = pm.Normal("1|site", np.float64(0), site_scale, dims="site_dim")
 
             mu_value = intercept + site_intercepts[site]
             mu = pm.Deterministic("mu", mu_value, dims="__obs__")
@@ -621,9 +621,9 @@ def test_noncentered_group_intercepts_with_fixed_scale(sleepstudy, dist, loc, sc
         subject = pm.Data("Subject__idx", subject_codes, dims="__obs__")
         observed = pm.Data("Reaction_data", sleepstudy["Reaction"].to_numpy(), dims="__obs__")
         location = pm.Normal(f"1|Subject_{loc}", np.float64(300), np.float64(50), shape=())
-        args = {name: np.full(len(subjects), value) for name, value in shape.items()}
+        args = {name: np.float64(value) for name, value in shape.items()}
         args[loc] = location
-        args[scale] = np.full(len(subjects), 30.0)
+        args[scale] = np.float64(30)
         intercepts = dist("1|Subject", **args, dims="Subject_dim", transform=loc_scale_transform)
         offset = (intercepts - location) / args[scale]
         pm.Deterministic("1|Subject_offset", offset, dims="Subject_dim")
@@ -1294,8 +1294,8 @@ class TestMixedParameterizations(ModelComparison):
             subject_slope_scale = pm.HalfNormal("Days|Subject_sigma", np.float64(20), shape=())
             subject_slopes = pm.StudentT(
                 "Days|Subject",
-                nu=np.full(len(subjects), 4.0),
-                mu=np.zeros(len(subjects)),
+                nu=np.float64(4),
+                mu=np.float64(0),
                 sigma=subject_slope_scale,
                 dims="Subject_dim",
             )
@@ -1519,7 +1519,7 @@ class TestDistributionalGroupEffects(ModelComparison):
             scale_intercept = pm.Normal("sigma_Intercept", np.float64(0), np.float64(1), shape=())
             subject_scale_sd = pm.HalfNormal("sigma_1|Subject_sigma", np.float64(1), shape=())
             subject_log_scales = pm.Normal(
-                "sigma_1|Subject", np.zeros(len(subjects)), subject_scale_sd, dims="Subject_dim"
+                "sigma_1|Subject", np.float64(0), subject_scale_sd, dims="Subject_dim"
             )
 
             subject_intercepts = noncentered_normal(

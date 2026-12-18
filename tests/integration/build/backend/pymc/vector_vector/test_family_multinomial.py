@@ -152,9 +152,9 @@ class TestRegisteredTotals(ModelComparison):
             totals = pm.Data("y1_y2_y3_y4__n_data", data["n"].to_numpy(), dims="__obs__")
             state = pm.Data("state__idx", codes.astype("int32"), dims="__obs__")
             intercept = pm.Normal("Intercept", np.zeros(3), np.full(3, 2.5), dims=contrast)
-            state_scale = pm.HalfNormal("1|state_sigma", np.full(3, 2.5), dims=contrast)
+            state_scale = pm.HalfNormal("1|state_sigma", np.float64(2.5), dims=contrast)
             state_intercepts = pm.Normal(
-                "1|state", np.zeros((len(states), 3)), state_scale, dims=("state_dim", contrast)
+                "1|state", np.float64(0), state_scale, dims=("state_dim", contrast)
             )
             logits = intercept + state_intercepts[state]
             probability = pt.special.softmax(multinomial_logits(logits, model, dim), axis=-1)

@@ -25,6 +25,44 @@ class Prior:
         inherit `Model.noncentered`.
     kwargs : dict
         Optional keywords specifying the parameters of the named distribution.
+
+    Notes
+    -----
+    For group-specific coefficients, the group axes come first, followed by the
+    predictor axes and any response contrasts. NumPy arrays for these coefficients
+    align from the right. Use singleton axes to share values across dimensions.
+
+    Examples
+    --------
+    In a Gaussian model with two sites and two treatments, the coefficients have shape `(2, 2)`.
+    A vector of prior means assigns `2` to treatment A and `-4` to treatment B at both sites.
+
+    >>> import bambi as bmb
+    >>> import numpy as np
+    >>> import pandas as pd
+    >>> data = pd.DataFrame({
+    ...     "site": ["north", "north", "south", "south"] * 2,
+    ...     "treatment": ["A", "B"] * 4,
+    ...     "score": [1, -3, 2, -5, 3, -4, 1, -2],
+    ... })
+    >>> sigma = bmb.Prior("HalfNormal", sigma=1)
+    >>> prior = bmb.Prior("Normal", mu=np.array([2, -4]), sigma=sigma)
+    >>> model = bmb.Model(
+    ...     "score ~ 0 + (0 + treatment|site)", data, priors={"treatment|site": prior}
+    ... )
+
+    With four response categories, the categorical model adds three contrasts.
+    The coefficients now have shape `(2, 2, 3)`.
+    To keep one prior mean per treatment, use a column of shape `(2, 1)`.
+    The final axis of length one shares each treatment's mean across all three contrasts
+    at both sites.
+
+    >>> data["choice"] = ["a", "b", "c", "d", "d", "c", "b", "a"]
+    >>> prior = bmb.Prior("Normal", mu=np.array([[2], [-4]]), sigma=sigma)
+    >>> model = bmb.Model(
+    ...     "choice ~ 0 + (0 + treatment|site)", data,
+    ...     family="categorical", priors={"treatment|site": prior}
+    ... )
     """
 
     def __init__(self, name, auto_scale=False, dist=None, noncentered=None, **kwargs):
