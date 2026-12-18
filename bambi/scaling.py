@@ -12,6 +12,7 @@ from bambi.families.builtin import (
 )
 from bambi.parameters import MarginalParameter
 from bambi.priors.prior import Prior
+from bambi.utils import interaction_axes
 
 _NORMAL_STD = 2.5
 
@@ -131,9 +132,20 @@ def _scale_marginal_parameters(model, response_std):
             threshold.prior.update(mu=mu, sigma=1, transform="ordered")
 
 
+def _interaction_shape(expr):
+    return tuple(len(labels) for _, labels in interaction_axes(expr.components))
+
+
 def _scale_common_normal(model, term, response_std, common_priors):
     mu, sigma = _get_common_term_stats(term, model, response_std)
     common_priors[term.name] = {"mu": mu, "sigma": sigma}
+
+    # Intercept statistics use flat columns, but priors must broadcast over response levels.
+    if term.kind == "interaction" and np.size(sigma) > 1:
+        # Two-way interaction: (C1 * C2, ) -> (C1, C2).
+        shape = _interaction_shape(term.term)
+        mu = mu.reshape(shape)
+        sigma = sigma.reshape(shape)
     term.prior.update(mu=mu, sigma=sigma)
 
 
@@ -158,7 +170,12 @@ def _scale_group_specific_half_normal(term, intercept_stats, response_std):
         sigma = np.zeros(data_as_common.shape[1])
         for i, value in enumerate(data_as_common.T):
             sigma[i] = _get_normal_slope_sigma(value, response_std)
-    term.prior.args["sigma"].update(sigma=np.squeeze(np.atleast_1d(sigma)))
+
+    sigma = np.squeeze(np.atleast_1d(sigma))
+    if term.expr.kind == "interaction" and sigma.size > 1:
+        # (C1 * C2, ) -> (C1, C2) for a two-way interaction shared across G groups.
+        sigma = sigma.reshape(_interaction_shape(term.expr))
+    term.prior.args["sigma"].update(sigma=sigma)
 
 
 def _scale_smooth_term_normal(term, response_std, intercept_stats):

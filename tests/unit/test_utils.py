@@ -11,11 +11,23 @@ from bambi.utils import (
     as_dataset,
     clean_formula_lhs,
     extract_argument_names,
+    interaction_axes,
     listify,
     prepare_new_data,
     remove_common_intercept,
     wrapify,
 )
+
+
+def test_interaction_axes_keep_labeled_columns_in_order():
+    """Scalar predictors add no axis, but a labeled single column keeps its place."""
+    scalar = SimpleNamespace(kind="numeric", value=np.ones(6))
+    matrix = SimpleNamespace(kind="numeric", value=np.ones((6, 1)), columns=["linear"])
+    contrast = SimpleNamespace(kind="categoric", contrast_matrix=SimpleNamespace(labels=["b", "c"]))
+
+    axes = list(interaction_axes([scalar, matrix, contrast]))
+
+    assert axes == [(matrix, ["linear"]), (contrast, ["b", "c"])]
 
 
 @pytest.fixture

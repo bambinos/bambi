@@ -1,5 +1,7 @@
 import numpy as np
 
+from bambi.utils import interaction_axes
+
 
 def coords_from_response(term, family, parameters):
     coords_data = {"__obs__": range(term.shape[0])}
@@ -171,14 +173,8 @@ def _numeric_coords(component):
 
 def _interaction_coords(components):
     coords = {}
-    for component in components:
-        if component.kind == "numeric" and component.value.ndim == 2:
-            # A named matrix keeps its column labels even with a single column.
-            if component.value.shape[1] > 1 or hasattr(component, "columns"):
-                coords[f"{component.name}_dim"] = _numeric_coords(component)
-
-        elif component.kind == "categoric":
-            suffix = "dim" if component.spans_intercept else "dim_reduced"
-            coords[f"{component.name}_{suffix}"] = component.contrast_matrix.labels
-
+    for component, labels in interaction_axes(components):
+        reduced = component.kind == "categoric" and not component.spans_intercept
+        suffix = "dim_reduced" if reduced else "dim"
+        coords[f"{component.name}_{suffix}"] = labels
     return coords
