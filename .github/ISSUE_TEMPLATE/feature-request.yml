@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest new functionality or a change to an existing feature.
+title: "FEAT: "
+labels: [feature request]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [existing requests](https://github.com/bambinos/bambi/issues) for similar ideas
+        and follow the [Bambi AI policy](https://github.com/bambinos/bambi/blob/main/CONTRIBUTING.md#ai-policy).
+        Describe the issue in your own words.
+  - type: textarea
+    attributes:
+      label: Before
+      description: How do you approach the task in Bambi today? Include any workarounds.
+  - type: textarea
+    attributes:
+      label: After
+      description: Show how you would like to use Bambi and what result you expect.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Context
+      description: What problem would this solve in your own work?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Package versions
+      description: |
+        If relevant, list the versions of Bambi, PyMC, PyTensor, and any other
+        libraries involved. If you installed Bambi from GitHub, include the commit hash.
+  - type: textarea
+    attributes:
+      label: AI disclosure
+      description: |
+        Name each AI tool you used and explain what it did, including any text or
+        code it wrote, edited, or translated. If you did not use AI, write "None".
+    validations:
+      required: true
