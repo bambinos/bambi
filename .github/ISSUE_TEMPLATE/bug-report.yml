@@ -1,0 +1,65 @@
+name: Bug report
+description: Report unexpected behavior in Bambi.
+title: "BUG: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [existing issues](https://github.com/bambinos/bambi/issues) first.
+        Follow the [Bambi AI policy](https://github.com/bambinos/bambi/blob/main/CONTRIBUTING.md#ai-policy)
+        and verify that you can reproduce the problem.
+        Describe the issue in your own words.
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: Tell us what you expected and what you observed.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Minimal reproducible example
+      description: Include imports, a small public or simulated dataset, and the model formula.
+      placeholder: |
+        import bambi as bmb
+        import pandas as pd
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Error message
+      description: Paste the full traceback if you received an error.
+      render: text
+  - type: textarea
+    attributes:
+      label: Environment
+      description: |
+        List the versions you used to reproduce the bug. If you installed Bambi
+        from GitHub, include the commit hash. Include your operating system and
+        installation method as well.
+      placeholder: |
+        Bambi version:
+        Bambi commit (only if installed from GitHub):
+        PyMC version:
+        PyTensor version:
+        Other relevant libraries and versions:
+        Python:
+        Operating system:
+        Installation method:
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Impact on your work
+      description: What does this prevent you from doing? Have you found a workaround?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: AI disclosure
+      description: |
+        Name each AI tool you used and explain what it did, including any text or
+        code it wrote, edited, or translated. If you did not use AI, write "None".
+    validations:
+      required: true
