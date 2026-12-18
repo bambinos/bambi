@@ -179,6 +179,14 @@ class TestComparisons:
         assert (summary.groupby(["sex", "value"])["choice_dim"].size() == 3).all()
         assert (summary.groupby(["sex", "value"])["choice_dim"].nunique() == 3).all()
 
+    def test_boolean_contrast(self, boolean_data_fixture):
+        """Compare False and True by default for a boolean predictor."""
+        model, idata = boolean_data_fixture
+
+        result = comparisons(model, idata, contrast="treated")
+
+        np.testing.assert_allclose(result.summary["estimate"].astype(float), 1.5)
+
     def test_average_by_summarizes_averaged_draws(self, mtcars_fixture):
         """Compute group means and intervals from draw-level contrasts."""
         model, idata = mtcars_fixture

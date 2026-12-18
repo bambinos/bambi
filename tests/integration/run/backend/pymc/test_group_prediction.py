@@ -238,6 +238,25 @@ def test_in_sample_prediction_replaces_existing_predictions():
     xr.testing.assert_identical(idata.posterior["1|group"], posterior["1|group"])
 
 
+def test_predict_boolean_group_factor():
+    """Test boolean groups in new data match the groups seen in training."""
+    data = pd.DataFrame({"y": [0.0, 1.0, 2.0, 3.0], "flag": [True, False, True, False]})
+    model = bmb.Model("y ~ 1 + (1 | flag)", data, noncentered=False, priors={"sigma": 1})
+    model.build()
+    posterior = xr.Dataset(
+        {
+            "Intercept": (("chain", "draw"), [[0.0]]),
+            "1|flag_sigma": (("chain", "draw"), [[1.0]]),
+            "1|flag": (("chain", "draw", "flag_dim"), [[[-10.0, 10.0]]]),
+        },
+        coords={"chain": [0], "draw": [0], "flag_dim": ["False", "True"]},
+    )
+    idata = xr.DataTree.from_dict({"posterior": posterior})
+
+    model.predict(idata, data=data)
+    np.testing.assert_allclose(idata.predictions["mu"], [[[10.0, -10.0, 10.0, -10.0]]])
+
+
 @pytest.mark.parametrize("sparse_dot", [False, True])
 def test_predict_new_groups_mixed_known_and_unseen_levels(
     sleepstudy, mock_pymc_sample, monkeypatch, sparse_dot

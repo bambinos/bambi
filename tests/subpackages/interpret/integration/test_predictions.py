@@ -146,6 +146,16 @@ class TestPredictions:
         assert "n" not in result.summary
         np.testing.assert_allclose(result.summary.estimate, 62 * probability.summary.estimate)
 
+    def test_boolean_covariate(self, boolean_data_fixture):
+        """Hold a boolean covariate at its mode when it is not in the grid."""
+        model, idata = boolean_data_fixture
+
+        result = predictions(model, idata, conditional={"x": [0.0, 1.0]})
+
+        # 'treated' is False in four of six rows, so its mode is False.
+        assert not result.summary["treated"].any()
+        np.testing.assert_allclose(result.summary["estimate"].astype(float), [1.0, 3.0])
+
     def test_equal_tailed_intervals(self, mtcars_fixture):
         """Compute each requested equal-tailed interval for each prediction."""
         model, idata = mtcars_fixture
@@ -459,6 +469,12 @@ class TestPlotPredictions:
         line = result.axes[0].lines[0]
         np.testing.assert_allclose(line.get_xdata(), grid)
         np.testing.assert_allclose(line.get_ydata(), expected)
+
+    def test_boolean_predictor(self, boolean_data_fixture):
+        """Render a prediction grid for a boolean covariate."""
+        model, idata = boolean_data_fixture
+        result = plot_predictions(model, idata, "treated")
+        assert isinstance(result, Figure)
 
     def test_integer_predictor(self, integer_data_fixture):
         """Render a prediction grid for an integer covariate."""
