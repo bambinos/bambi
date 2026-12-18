@@ -667,9 +667,11 @@ class PyMCModel:
 
         for parameter_info in self._conditional_info.values():
             if bmb_config["SPARSE_DOT"] and parameter_info.group_specific_terms:
-                parameter_data, parameter_factor_plans, parameter_coords = (
-                    build_new_sparse_conditional_parameter_data(parameter_info, data, self.model)
-                )
+                (
+                    parameter_data,
+                    parameter_factor_plans,
+                    parameter_coords,
+                ) = build_new_sparse_conditional_parameter_data(parameter_info, data, self.model)
                 new_coords.update(parameter_coords)
             else:
                 parameter_data, parameter_factor_plans = build_new_dense_conditional_parameter_data(

@@ -362,9 +362,7 @@ def test_fit_only_registers_requested_offsets(mock_pymc_sample, sleepstudy):
 def test_fit_var_names(data_random_n100):
     """fit(var_names=...) keeps only the requested posterior variables."""
     model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
-    result = model.fit(
-        chains=1, draws=20, tune=20, random_seed=1234, var_names=["continuous2"]
-    )
+    result = model.fit(chains=1, draws=20, tune=20, random_seed=1234, var_names=["continuous2"])
     assert set(result.posterior.data_vars) == {"continuous2"}
 
 
