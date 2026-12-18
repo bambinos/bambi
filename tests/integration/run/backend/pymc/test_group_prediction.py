@@ -32,49 +32,69 @@ class TestNewGroupConditioning:
     def new_data(self):
         return pd.DataFrame({"g": ["a", "new_a", "new_a", "new_b"], "x": [1.0, 2.0, 3.0, 4.0]})
 
-    def test_location(self, data, new_data, mock_pymc_sample):
-        """Test predictions shift with the posterior group-level location."""
+    @pytest.mark.parametrize(
+        ("aliases", "term"),
+        [({}, "1|g"), ({"1|g": "group_effect", "sigma": "group_sd"}, "group_effect")],
+    )
+    def test_location(self, data, new_data, mock_pymc_sample, aliases, term):
+        """Predictions follow shifts in the posterior location, including aliased terms."""
         prior = bmb.Prior(
             "Normal",
             mu=bmb.Prior("Normal", mu=2, sigma=1),
             sigma=bmb.Prior("HalfNormal", sigma=1),
         )
         model = bmb.Model("y ~ 0 + (1|g)", data, noncentered=False, priors={"1|g": prior})
+        if aliases:
+            model.set_alias(aliases)
         idata = model.fit(draws=10, chains=2, random_seed=12)
-        before = model.predict(idata, data=new_data, random_seed=1, inplace=False)
         changed = idata.copy(deep=True)
-        changed.posterior["1|g"] += 3
-        changed.posterior["1|g_mu"] += 3
+        changed.posterior[term] += 3
+        changed.posterior[f"{term}_mu"] += 3
+
+        before = model.predict(idata, data=new_data, random_seed=1, inplace=False)
         after = model.predict(changed, data=new_data, random_seed=1, inplace=False)
+
         before_mu = before.predictions["mu"].values
         after_mu = after.predictions["mu"].values
 
         assert before_mu.shape == after_mu.shape == (2, 10, 4)
         np.testing.assert_allclose(after_mu - before_mu, 3, atol=1e-8, rtol=0)
 
-    def test_scale(self, data, new_data, mock_pymc_sample):
-        """Test new-group predictions scale with the posterior group-level standard deviation."""
-        prior = bmb.Prior(
-            "Normal",
-            mu=bmb.Prior("Normal", mu=2, sigma=1),
-            sigma=bmb.Prior("HalfNormal", sigma=1),
-        )
-        model = bmb.Model("y ~ 0 + (1|g)", data, noncentered=False, priors={"1|g": prior})
+    @pytest.mark.parametrize(
+        ("location", "noncentered"),
+        [
+            (bmb.Prior("Normal", mu=2, sigma=1), False),
+            (np.array([-10.0, 0.0, 10.0]), False),
+            (np.array([-10.0, 0.0, 10.0]), True),
+        ],
+        ids=["shared", "by-group", "by-group-noncentered"],
+    )
+    def test_scale(self, data, mock_pymc_sample, location, noncentered):
+        """New groups scale around the shared posterior mean or zero for group-specific means."""
+        prior = bmb.Prior("Normal", mu=location, sigma=bmb.Prior("HalfNormal", sigma=1))
+        model = bmb.Model("y ~ 0 + (1|g)", data, noncentered=noncentered, priors={"1|g": prior})
         idata = model.fit(draws=10, chains=2, random_seed=12)
-        before = model.predict(idata, data=new_data, random_seed=3, inplace=False)
+        # Three new groups match the fitted group count, so a wrong mean could broadcast silently.
+        new = pd.DataFrame({"g": ["a", "d", "e", "f", "d"]})
+        mu = idata.posterior["1|g_mu"].values[..., None] if isinstance(location, bmb.Prior) else 0
         changed = idata.copy(deep=True)
         changed.posterior["1|g_sigma"] *= 2
-        after = model.predict(changed, data=new_data, random_seed=3, inplace=False)
 
-        before_mu = before.predictions["mu"].values
-        after_mu = after.predictions["mu"].values
-        mu = idata.posterior["1|g_mu"].values[..., None]
-
-        assert before_mu.shape == after_mu.shape == (2, 10, 4)
-        np.testing.assert_allclose(after_mu[..., 0], before_mu[..., 0], atol=1e-8, rtol=0)
-        np.testing.assert_allclose(
-            after_mu[..., 1:] - mu, 2 * (before_mu[..., 1:] - mu), atol=1e-8, rtol=0
+        before = (
+            model.predict(idata, data=new, random_seed=3, inplace=False).predictions["mu"].values
         )
+        after = (
+            model.predict(changed, data=new, random_seed=3, inplace=False).predictions["mu"].values
+        )
+
+        assert before.shape == after.shape == (2, 10, 5)
+        np.testing.assert_allclose(before[..., 0], idata.posterior["1|g"].sel(g_dim="a"))
+        np.testing.assert_allclose(after[..., 0], before[..., 0], atol=1e-8, rtol=0)
+        np.testing.assert_allclose(
+            after[..., 1:] - mu, 2 * (before[..., 1:] - mu), atol=1e-8, rtol=0
+        )
+        np.testing.assert_array_equal(before[..., 1], before[..., -1])
+        assert not np.allclose(before[..., 1], before[..., 2])
 
     def test_slope_with_repeated_new_labels(self, data, new_data, mock_pymc_sample):
         """Test new-group slopes respect predictor values and share draws for repeated labels."""
@@ -85,10 +105,11 @@ class TestNewGroupConditioning:
         )
         model = bmb.Model("y ~ 0 + (0 + x|g)", data, noncentered=False, priors={"x|g": prior})
         idata = model.fit(draws=10, chains=2, random_seed=12)
-        before = model.predict(idata, data=new_data, random_seed=5, inplace=False)
         changed = idata.copy(deep=True)
         changed.posterior["x|g"] += 3
         changed.posterior["x|g_mu"] += 3
+
+        before = model.predict(idata, data=new_data, random_seed=5, inplace=False)
         after = model.predict(changed, data=new_data, random_seed=5, inplace=False)
 
         before_mu = before.predictions["mu"].values
@@ -101,27 +122,59 @@ class TestNewGroupConditioning:
         )
         np.testing.assert_allclose(before_mu[..., 1] / 2, before_mu[..., 2] / 3, atol=1e-8, rtol=0)
 
-    def test_alias(self, data, new_data, mock_pymc_sample):
-        """Test new-group predictions use posterior hyperparameters with aliased names."""
+    def test_fixed_scales_by_group(self, data, mock_pymc_sample):
+        """A scale for each fitted group supplies no scale for new groups."""
         prior = bmb.Prior(
-            "Normal",
-            mu=bmb.Prior("Normal", mu=2, sigma=1),
-            sigma=bmb.Prior("HalfNormal", sigma=1),
+            "Normal", mu=bmb.Prior("Normal", mu=0, sigma=1), sigma=np.array([1.0, 2.0, 3.0])
         )
-        model = bmb.Model("y ~ 0 + (1|g)", data, noncentered=False, priors={"1|g": prior})
-        model.set_alias({"1|g": "group_effect", "sigma": "group_sd"})
-        idata = model.fit(draws=10, chains=2, random_seed=12)
-        before = model.predict(idata, data=new_data, random_seed=7, inplace=False)
+        model = bmb.Model("y ~ 0 + (1|g)", data, priors={"1|g": prior})
+        idata = model.fit(draws=8, chains=1, random_seed=12)
+        new = pd.DataFrame({"g": ["d", "e", "f"]})
+
+        with pytest.raises(ValueError, match=r"1\|g.*varies by group"):
+            model.predict(idata, data=new, random_seed=45, inplace=False)
+
+    @pytest.mark.parametrize(
+        "mu, expected",
+        [
+            ([2, -4], [2, -4, -4, 2]),
+            ([[2, -4]], [2, -4, -4, 2]),
+            ([[2], [-4]], [0, 0, 0, 0]),
+        ],
+    )
+    def test_location_by_level_or_group(self, group_data, mock_pymc_sample, mu, expected):
+        """New groups retain locations by predictor level and replace group locations with zero."""
+        prior = bmb.Prior("Normal", mu=np.array(mu), sigma=bmb.Prior("HalfNormal", sigma=1))
+        model = bmb.Model("z ~ 0 + (0 + d|g)", group_data, priors={"d|g": prior})
+        idata = model.fit(draws=8, chains=1, random_seed=12)
+        new = pd.DataFrame({"g": ["x", "x", "y", "z"], "d": ["u", "v", "v", "u"]})
         changed = idata.copy(deep=True)
-        changed.posterior["group_effect"] += 3
-        changed.posterior["group_effect_mu"] += 3
-        after = model.predict(changed, data=new_data, random_seed=7, inplace=False)
+        changed.posterior["d|g_sigma"] *= 2
 
-        before_mu = before.predictions["mu"].values
-        after_mu = after.predictions["mu"].values
+        first = model.predict(idata, data=new, random_seed=45, inplace=False).predictions["mu"]
+        second = model.predict(changed, data=new, random_seed=45, inplace=False).predictions["mu"]
 
-        assert before_mu.shape == after_mu.shape == (2, 10, 4)
-        np.testing.assert_allclose(after_mu - before_mu, 3, atol=1e-8, rtol=0)
+        np.testing.assert_allclose(second - expected, 2 * (first - expected))
+
+    def test_crossed_group_locations_by_contrast(self, group_data, mock_pymc_sample):
+        """Resizing crossed factors keeps locations on logits when predictor levels tie."""
+        data = group_data.assign(y=pd.Categorical(["a", "b", "c"] * 4))
+        location = np.array([2.0, -4.0])
+        prior = bmb.Prior("Normal", mu=location, sigma=bmb.Prior("HalfNormal", sigma=1))
+        model = bmb.Model(
+            "y ~ 0 + (0 + d|c:g)", data, family="categorical", priors={"d|c:g": prior}
+        )
+        idata = model.fit(draws=8, chains=1, random_seed=12)
+        new = data.iloc[:4].assign(c="new")
+        changed = idata.copy(deep=True)
+        changed.posterior["d|c:g_sigma"] *= 2
+
+        first = model.predict(idata, data=new, random_seed=45, inplace=False).predictions["p"]
+        second = model.predict(changed, data=new, random_seed=45, inplace=False).predictions["p"]
+
+        before = np.log(first.values[..., 1:] / first.values[..., :1])
+        after = np.log(second.values[..., 1:] / second.values[..., :1])
+        np.testing.assert_allclose(after - location, 2 * (before - location))
 
     def test_categorical_log_odds(self, data, new_data, mock_pymc_sample):
         """Test categorical new-group log odds shift with posterior group-level location."""
@@ -135,10 +188,11 @@ class TestNewGroupConditioning:
             "y ~ 0 + (1|g)", data, family="categorical", noncentered=False, priors={"1|g": prior}
         )
         idata = model.fit(draws=10, chains=2, random_seed=12)
-        before = model.predict(idata, data=new_data, random_seed=9, inplace=False)
         changed = idata.copy(deep=True)
         changed.posterior["1|g"] += 3
         changed.posterior["1|g_mu"] += 3
+
+        before = model.predict(idata, data=new_data, random_seed=9, inplace=False)
         after = model.predict(changed, data=new_data, random_seed=9, inplace=False)
 
         before_p = before.predictions["p"].values

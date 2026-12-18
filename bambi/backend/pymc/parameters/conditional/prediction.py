@@ -5,17 +5,15 @@ import pytensor
 import pytensor.sparse as ps
 import pytensor.tensor as pt
 import scipy.sparse as sp
+from pymc.distributions.shape_utils import change_dist_size
 from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
 from pymc.model.transform.basic import prune_vars_detached_from_observed
 from pymc.pytensorf import replace_vars_in_graphs, toposort_replace
 
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
-from bambi.backend.pymc.terms.common import shape_prior_arg
+from bambi.backend.pymc.terms.coefs import NONCENTERED_DISTRIBUTIONS
 from bambi.backend.pymc.terms.group_specific import flatten_group_axes, sparse_coefficient_block
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
-from bambi.backend.pymc.utils import get_distribution_from_prior
-from bambi.parameters import Marginal
-from bambi.priors import Prior
 
 from .state import (
     ConditionalInfo,
@@ -71,12 +69,11 @@ def add_new_dense_group_specific_contributions(
 
         for term_info in plan.terms:
             term = term_info.term
-            coefficients = flatten_group_axes(model[term.label], plan.factor_ndim)
+            rv = model[term.label]
+            coefficients = flatten_group_axes(rv, plan.factor_ndim)
             if plan.groups_new:
-                new_coefficients = _create_new_group_coefficients(
-                    term_info, len(plan.groups_new), plan.factor_ndim, model
-                )
-                coefficients = pt.concatenate([coefficients, new_coefficients], axis=0)
+                new = _create_new_group_coefficients(rv, len(plan.groups_new), plan.factor_ndim)
+                coefficients = pt.concatenate([coefficients, new], axis=0)
 
             replacement = replace_vars_in_graphs([coefficients[effective_idx]], memo)[0]
             parameter_graph = group_specific_state.parameters[plan.parameter_label]
@@ -112,7 +109,7 @@ def add_new_sparse_group_specific_contributions(
             raise TypeError("Expected a sparse group-specific graph.")
         is_univariate = len(parameter_graph.contribution_dims) == 1
 
-        plans_by_factor = {plan.factor_name: plan for plan in parameter_plans}
+        plans_by_term = {info.term.label: plan for plan in parameter_plans for info in plan.terms}
         coefficient_blocks: list[pt.Variable] = []
         missing_contributions: list[pt.Variable] = []
 
@@ -131,25 +128,15 @@ def add_new_sparse_group_specific_contributions(
                 )
 
         for term_label in parameter_graph.term_labels:
-            term_info = next(
-                term_info
-                for plan in parameter_plans
-                for term_info in plan.terms
-                if term_info.term.label == term_label
-            )
-            plan = plans_by_factor[term_info.term.factor_name]
-            coefficient_block = sparse_coefficient_block(model[term_label], is_univariate)
-            coefficient_block = replace_vars_in_graphs([coefficient_block], memo)[0]
-
+            plan = plans_by_term[term_label]
+            rv = model[term_label]
+            coefficients = flatten_group_axes(rv, plan.factor_ndim)
             if plan.groups_new:
-                new_coefficients = _create_new_group_coefficients(
-                    term_info, len(plan.groups_new), plan.factor_ndim, model
-                )
-                new_coefficients = replace_vars_in_graphs([new_coefficients], memo)[0]
-                new_coefficients = sparse_coefficient_block(new_coefficients, is_univariate)
-                coefficient_block = pt.concatenate([coefficient_block, new_coefficients], axis=0)
+                new = _create_new_group_coefficients(rv, len(plan.groups_new), plan.factor_ndim)
+                coefficients = pt.concatenate([coefficients, new], axis=0)
 
-            coefficient_blocks.append(coefficient_block)
+            block = sparse_coefficient_block(coefficients, is_univariate)
+            coefficient_blocks.append(replace_vars_in_graphs([block], memo)[0])
 
         coefficients = pt.concatenate(coefficient_blocks, axis=0)
         if is_univariate:
@@ -396,30 +383,31 @@ def _build_sparse_missing_group_contribution(
 
 
 def _create_new_group_coefficients(
-    term_info: GroupSpecificTermInfo,
-    n_new_groups: int,
-    factor_ndim: int,
-    model: pm.Model,
+    rv: pt.Variable, n_new_groups: int, factor_ndim: int
 ) -> pt.Variable:
     """Create unregistered population draws for newly identified group levels."""
-    term = term_info.term
-    term_dims = model.named_vars_to_dims[term.label]
-    # Keep expression and response axes after replacing factor axes with new groups.
-    tail_dims = term_dims[factor_ndim:]
-    tail_shape = tuple(len(model.coords[dim]) for dim in tail_dims)
-    kwargs = {}
+    node = rv.owner
+    params = node.op.dist_params(node)
+    for index, param in enumerate(params):
+        if all(param.type.broadcastable[:factor_ndim]):
+            continue
 
-    for name, value in term.prior.args.items():
-        if isinstance(value, Prior):
-            # Reuse hyperprior RVs from the fitted model.
-            hyperprior_name = term.hyperprior_alias.get(name, name)
-            kwargs[name] = model[f"{term.label}_{hyperprior_name}"]
+        # In these distributions the penultimate parameter is the location.
+        if index == len(params) - 2 and isinstance(
+            node.op, tuple(NONCENTERED_DISTRIBUTIONS.values())
+        ):
+            zero = pt.zeros((), dtype=param.dtype)
+            rv = node.op.make_node(*node.inputs[:-2], zero, params[-1]).default_output()
         else:
-            if isinstance(value, Marginal):
-                # Use the shared parameter from the cloned model for each posterior draw.
-                value = model[value.label]
-            kwargs[name] = shape_prior_arg(value, tail_shape)
+            raise ValueError(
+                f"Cannot predict new groups for '{node.default_output().name}' because "
+                "a prior parameter varies by group and has no default for new groups."
+            )
 
-    # Create unregistered draws, one per new group.
-    distribution = get_distribution_from_prior(term.prior)
-    return distribution.dist(**kwargs, size=(n_new_groups, *tail_shape))
+    # PyTensor keeps one axis per factor.
+    # Prediction indexes new combinations along a single axis,
+    # leaving expression and response axes intact.
+    size = tuple(node.op.size_param(node))
+    new_size = (1,) * (factor_ndim - 1) + (n_new_groups,) + size[factor_ndim:]
+    draws = change_dist_size(rv, new_size)
+    return draws.squeeze(axis=tuple(range(factor_ndim - 1)))

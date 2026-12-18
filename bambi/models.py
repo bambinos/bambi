@@ -1320,9 +1320,20 @@ class Model:  # pylint: disable=too-many-public-methods
             argument of the transformation; for example, predictions from `censored(y, status)`
             are named `y`. A `c(y1, y2)` or `counts(y1, y2)` response is named `y1_y2`.
         include_group_specific : bool, optional
-            Determines if predictions incorporate group-specific effects. If `False`, predictions
-            are made with common effects only (i.e. group specific are set to zero). Defaults to
-            `True`.
+            Determines if predictions incorporate group-specific effects.
+            If `False`, predictions are made with common effects only
+            (i.e. group specific are set to zero). Defaults to `True`.
+
+            For each posterior draw, Bambi samples one set of coefficients for each new group.
+            All rows belonging to that group share the same coefficients.
+
+            For example, suppose group intercepts follow a `Normal(mu, sigma)` distribution.
+            If all groups share `mu` and `sigma`, Bambi uses the current posterior draw
+            for each estimated parameter and keeps fixed values unchanged.
+
+            If you specified a separate `mu` for each observed group, Bambi uses
+            `mu=0` for new groups. A separate `sigma` for each observed group raises
+            a `ValueError` because the model provides no scale for a new group.
         sample_new_groups : bool or None, optional
             Deprecated and has no effect. Bambi automatically determines how to predict for new
             groups based on the type of group. Defaults to `None`.

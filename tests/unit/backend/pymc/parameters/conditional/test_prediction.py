@@ -8,12 +8,14 @@ import pymc as pm
 import pytest
 import pytensor.tensor as pt
 import scipy.sparse as sp
+from pytensor.graph import ancestors
 
 from bambi.backend.pymc.parameters.conditional.prediction import (
     _build_new_dense_group_specific_data,
     _build_new_non_group_specific_data,
     _build_new_sparse_group_specific_data,
     _build_sparse_group_specific_block,
+    _create_new_group_coefficients,
     _new_group_specific_predictor,
     build_new_dense_conditional_parameter_data,
     build_new_sparse_conditional_parameter_data,
@@ -221,51 +223,29 @@ def test_new_group_predictor_uses_constant_intercept():
     )
 
 
-@pytest.mark.parametrize("n_categories", [0, 2])
-def test_new_group_coefficients_keep_existing_response_axes(n_categories):
-    """Population draws for unseen groups retain response dimensions and stay unregistered."""
-    from bambi.backend.pymc.parameters.conditional.prediction import _create_new_group_coefficients
-    from bambi.priors import Prior
+@pytest.mark.parametrize(("factor_ndim", "tail"), [(1, ()), (1, (2,)), (2, (1,)), (3, (3, 2, 1))])
+def test_new_group_coefficients_keep_trailing_axes(factor_ndim, tail):
+    """New draws collapse only group axes, preserving even singleton expression axes."""
+    with pm.Model() as model:
+        rv = pm.Normal("effect", shape=(2,) * factor_ndim + tail)
 
-    coords = {"g_dim": ["a", "b"]}
-    dims = ("g_dim",)
-    if n_categories:
-        coords["category"] = range(n_categories)
-        dims += ("category",)
-    with pm.Model(coords=coords) as model:
-        pm.Normal("x|g", dims=dims)
-        term = SimpleNamespace(
-            label="x|g", prior=Prior("Normal", mu=0, sigma=1), hyperprior_alias={}
-        )
-        info = SimpleNamespace(term=term)
-        new_coefficients = _create_new_group_coefficients(info, 3, 1, model)
+        new_coefficients = _create_new_group_coefficients(rv, 3, factor_ndim)
 
-    expected_shape = (3, n_categories) if n_categories else (3,)
-    assert tuple(new_coefficients.shape.eval()) == expected_shape
-    assert all(rv is not new_coefficients for rv in model.free_RVs)
-    assert len(model.free_RVs) == 1
-    assert pm.draw(new_coefficients, random_seed=42).shape == expected_shape
+    assert model.free_RVs == [rv]
+    assert pm.draw(new_coefficients, random_seed=42).shape == (3, *tail)
 
 
 def test_new_group_coefficients_reuse_existing_hyperprior():
     """Unseen-group population draws depend on the fitted term's hyperprior RV."""
-    from bambi.backend.pymc.parameters.conditional.prediction import _create_new_group_coefficients
-    from bambi.priors import Prior
-    from pytensor.graph import ancestors
-
     with pm.Model(coords={"g_dim": ["a", "b"]}) as model:
         scale = pm.HalfNormal("x|g_scale", sigma=1)
-        pm.Normal("x|g", sigma=scale, dims="g_dim")
-        term = SimpleNamespace(
-            label="x|g",
-            prior=Prior("Normal", mu=0, sigma=Prior("HalfNormal", sigma=1)),
-            hyperprior_alias={"sigma": "scale"},
-        )
-        coefficients = _create_new_group_coefficients(SimpleNamespace(term=term), 2, 1, model)
+        rv = pm.Normal("x|g", sigma=scale, dims="g_dim")
 
-    assert scale in set(ancestors([coefficients]))
-    assert tuple(coefficients.shape.eval()) == (2,)
-    assert {rv.name for rv in model.free_RVs} == {"x|g", "x|g_scale"}
+        coefficients = _create_new_group_coefficients(rv, 2, 1)
+
+    dependencies = set(ancestors([coefficients]))
+    assert scale in dependencies
+    assert rv not in dependencies
 
 
 def test_sparse_missing_group_contribution_zeros_out_known_rows():
