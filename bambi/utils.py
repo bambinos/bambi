@@ -95,6 +95,22 @@ def clean_formula_lhs(x):
     return x[position + 1 :]
 
 
+def interaction_axes(components: list[fm.terms.Variable | fm.terms.Call]):
+    """Yield each component that contributes an axis and its column labels.
+
+    `components` is the ordered list from an evaluated Formulae term. For example,
+    in `x:poly(z, 2)`, `x` is a `Variable` and `poly(z, 2)` is a `Call`.
+    """
+    for component in components:
+        if component.kind == "categoric":
+            yield component, component.contrast_matrix.labels
+        elif component.kind == "numeric" and component.value.ndim == 2:
+            # A named matrix keeps its column labels even with a single column.
+            width = component.value.shape[1]
+            if width > 1 or hasattr(component, "columns"):
+                yield component, getattr(component, "columns", range(width))
+
+
 def remove_common_intercept(dm: fm.matrices.DesignMatrices) -> fm.matrices.DesignMatrices:
     """Removes the intercept from the common design matrix
 

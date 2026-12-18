@@ -158,6 +158,34 @@ class TestTreatmentInteraction(ModelComparison):
         return model
 
 
+@pytest.mark.parametrize("categories", [3, 7])
+def test_interaction_prior_scales(categories):
+    """Common and group-specific scales follow interaction columns across contrasts."""
+    # Unequal counts distinguish predictor axes even when there are six contrasts.
+    counts = np.arange(2, 8).reshape(3, 2)
+    data = pd.DataFrame(
+        {
+            "c": np.repeat(["a", "b", "c"], counts.sum(axis=1)),
+            "d": np.repeat(["u", "v"] * 3, counts.ravel()),
+            "g": np.resize(["A", "B"], counts.sum()),
+            "y": pd.Categorical(np.arange(counts.sum()) % categories),
+        }
+    )
+    model = bmb.Model("y ~ 0 + c:d + (0 + c:d|g)", data, family="categorical")
+    proportions = counts / counts.sum()
+    scales = 2.5 / np.sqrt(proportions * (1 - proportions))
+    expected = np.broadcast_to(scales[..., None], (3, 2, categories - 1))
+
+    model.build()
+
+    graph = model.backend.model
+    for label in ("c:d", "c:d|g_sigma"):
+        assert graph.named_vars_to_dims[label] == ("c_dim", "d_dim", "y_dim_reduced")
+        assert tuple(graph[label].shape.eval()) == expected.shape
+        actual = graph[label].owner.inputs[-1].eval()
+        np.testing.assert_allclose(np.broadcast_to(actual, expected.shape), expected)
+
+
 @pytest.mark.parametrize(
     "location", [np.arange(2.0)[:, None, None], np.arange(3.0)[:, None], np.arange(4.0)]
 )
@@ -178,6 +206,20 @@ def test_group_prior_location_axes(group_data, location):
     np.testing.assert_array_equal(
         np.broadcast_to(actual, (2, 3, 4)), np.broadcast_to(location, (2, 3, 4))
     )
+
+
+def test_explicit_interaction_scales_by_contrast(group_data):
+    """Explicit scales can vary by contrast even when the interaction has six columns."""
+    data = group_data.assign(y=pd.Categorical(np.arange(len(group_data)) % 7))
+    scales = np.arange(1.0, 7.0)
+    prior = bmb.Prior("Normal", mu=0, sigma=bmb.Prior("HalfNormal", sigma=scales))
+    model = bmb.Model("y ~ 0 + (0 + c:d|g)", data, family="categorical", priors={"c:d|g": prior})
+
+    model.build()
+
+    rv = model.backend.model["c:d|g_sigma"]
+    assert tuple(rv.shape.eval()) == (3, 2, 6)
+    np.testing.assert_allclose(rv.owner.inputs[-1].eval(), scales[None, None, :])
 
 
 class TestTensorPrior(ModelComparison):
