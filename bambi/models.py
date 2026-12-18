@@ -458,8 +458,7 @@ class Model:  # pylint: disable=too-many-public-methods
                     f"Valid parameter names for this model: {sorted(valid_parameters)}."
                 )
 
-        # Build priors
-        self._build_priors()
+        self._finalize_priors()
 
     @property
     def _quantities(self):
@@ -742,7 +741,7 @@ class Model:  # pylint: disable=too-many-public-methods
                 current.prior = updated.prior
             graph.nodes[name] = current
         self.parameter_graph = graph
-        self._build_priors()
+        self._finalize_priors()
         self.built = False
 
     def _build_parameter_graph(self, quantities, priors):
@@ -804,12 +803,15 @@ class Model:  # pylint: disable=too-many-public-methods
 
         order = parameter_dependency_order(dependencies, tuple(nodes))
         self._check_prior_names(priors | block_parameters, nodes)
-        return ParameterDependencyGraph(nodes, dependencies, order)
-
-    def _build_priors(self):
-        nodes = self._quantities
+        # Validate prior values while set_priors is still working with copies.
         for quantity in nodes.values():
             quantity.build_priors()
+        return ParameterDependencyGraph(nodes, dependencies, order)
+
+    def _finalize_priors(self):
+        """Resolve references and scale priors on the model's original nodes."""
+        nodes = self._quantities
+        for quantity in nodes.values():
             # Replace each Param with its Marginal so priors reflect later alias changes.
             for args, key in quantity.prior_references:
                 args[key] = nodes[args[key].name]

@@ -95,6 +95,30 @@ def test_rejected_reference_update_preserves_graph(group_data, name, message):
     assert model.parameters["mu"].terms["x"].prior is prior
 
 
+@pytest.mark.parametrize(
+    ("priors", "message"),
+    [
+        ({"x": 1.5, "sigma": 2}, "must be instance of Prior"),
+        ({"x": bmb.Prior("Normal", sigma=2), "sigma": "invalid"}, "not a valid prior"),
+    ],
+)
+def test_rejected_prior_values_preserve_graph(group_data, priors, message):
+    """A bad prior must not commit any part of a multi-parameter update."""
+    model = bmb.Model("z ~ x", group_data)
+    model.build()
+    graph = model.parameter_graph
+    slope = model.parameters["mu"].terms["x"].prior
+    sigma = model.parameters["sigma"].prior
+
+    with pytest.raises(ValueError, match=message):
+        model.set_priors(priors)
+
+    assert model.built
+    assert model.parameters["mu"].terms["x"].prior is slope
+    assert model.parameters["sigma"].prior is sigma
+    assert model.parameter_graph is graph
+
+
 def test_hyperparameter_cycle(group_data):
     """The error identifies the cycle in the prior dependencies."""
     priors = {
