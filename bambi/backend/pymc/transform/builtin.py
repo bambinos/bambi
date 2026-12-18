@@ -36,7 +36,7 @@ def _(predictor, parameters, inverse_link):
         # shape: (K, )
         predictor = -threshold
     else:
-        # shape: (n, K)
+        # (n, ) -> (n, 1) to compare each observation with K thresholds, giving (n, K).
         predictor = pt.shape_padright(predictor) - threshold
 
     # q_k / (1 - q_k) = p_{k+1} / p_k, where p_k = P(Y = k).
@@ -85,6 +85,7 @@ def _(parameters):
 @transforms_registry.transform_predictor(Categorical, "p")
 @transforms_registry.transform_predictor(Multinomial, "p")
 def _probabilities_from_reference_logits(predictor, _parameters, inverse_link):
+    # Add the reference category to K logits: (n, K) -> (n, K + 1).
     zeros = pt.zeros((predictor.shape[0], 1))
     return inverse_link(pt.concatenate((zeros, predictor), axis=-1))
 
@@ -98,7 +99,7 @@ def _(predictor, parameters, inverse_link):
         # shape: (K, )
         predictor = -threshold
     else:
-        # shape: (n, K)
+        # (n, ) -> (n, 1) to compare each observation with K thresholds, giving (n, K).
         predictor = pt.shape_padright(predictor) - threshold
 
     continuation = inverse_link(predictor)
@@ -128,9 +129,11 @@ def _(predictor, parameters, inverse_link):
         # When the model does not have any predictors. PyMC will reshape accordingly.
         predictor = threshold
     else:
+        # (n, ) -> (n, 1) to compare each observation with K thresholds, giving (n, K).
         predictor = threshold - pt.shape_padright(predictor)
 
     probability = inverse_link(predictor)
+    # K cumulative probabilities define K + 1 categories: (..., K) -> (..., K + 1).
     probability = pt.concatenate(
         [
             pt.shape_padright(probability[..., 0]),
@@ -192,8 +195,8 @@ def _(parameters):
 
 @transforms_registry.transform_predictor(OrderedStereotype, "p")
 def _(predictor, parameters, _inverse_link):
-    # Positive increments summing to one give 0 = phi_1 < ... < phi_C = 1.
-    # Resulting shape: (K, )
+    # K positive increments summing to one give 0 = phi_1 < ... < phi_{K+1} = 1.
+    # (..., K) -> (..., K + 1)
     delta = parameters["delta"]
     phi = pt.concatenate(
         [
@@ -205,17 +208,17 @@ def _(predictor, parameters, _inverse_link):
     )
 
     # Fix alpha_1 = 0. The remaining category intercepts are free.
-    # Resulting shape: (K, )
+    # (..., K) -> (..., K + 1)
     alpha = parameters["alpha"]
     alpha = pt.concatenate([pt.zeros_like(alpha[..., :1]), alpha], axis=-1)
 
     if predictor == 0:
         # With no predictors, eta = 0 and the category log weights reduce to alpha.
-        # shape: (K, )
+        # shape: (..., K + 1)
         log_weights = alpha
     else:
         # log(p_c / p_1) = alpha_c + phi_c * eta.
-        # shape: (n, K)
+        # (n, ) -> (n, 1) to broadcast across K + 1 categories, giving (n, K + 1).
         log_weights = alpha + phi * pt.shape_padright(pt.as_tensor_variable(predictor))
 
     return pt.special.softmax(log_weights, axis=-1)
@@ -223,6 +226,7 @@ def _(predictor, parameters, _inverse_link):
 
 @transforms_registry.transform_predictor(OrderedStereotype, "delta")
 def _(predictor, _parameters, inverse_link):
+    # Add the reference logit for the K increments: (..., K - 1) -> (..., K).
     reference = pt.zeros((*predictor.shape[:-1], 1), dtype=predictor.dtype)
     return inverse_link(pt.concatenate([reference, predictor], axis=-1))
 
@@ -242,7 +246,7 @@ def _(predictor, parameters, inverse_link):
         # shape: (K, )
         predictor = threshold
     else:
-        # shape: (n, K)
+        # (n, ) -> (n, 1) to compare each observation with K thresholds, giving (n, K).
         predictor = threshold - pt.shape_padright(predictor)
 
     probability = inverse_link(predictor)

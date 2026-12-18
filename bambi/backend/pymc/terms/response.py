@@ -312,6 +312,7 @@ def _build_intervention_competing_risks(
     (value_name,) = term.component.argument_data_names("y")
     observed = model[value_name + "_data"]
     status = model[f"{term.label}__status_data"]
+    # (n, ) -> (n, 1) to share the censoring bound across K causes.
     lower = pt.shape_padright(pt.switch(pt.eq(status, 1), observed, -np.inf))
     latent_times = pm.Truncated.dist(
         _get_competing_risks_base_dist(model, family, parameters), lower=lower

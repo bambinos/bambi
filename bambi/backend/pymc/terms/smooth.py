@@ -19,6 +19,7 @@ def flatten_data(data: pt.Variable, coords: Coords) -> pt.Variable:
         return data
     # The linear predictor is computed with dot(data, params),
     # so named term dimensions are flattened back into design-matrix columns.
+    # With G groups and B basis functions: (n, G, B) -> (n, G * B).
     return data.reshape((data.shape[0], -1))
 
 
@@ -66,7 +67,7 @@ def _build_gaussian_coefficients(
                 )
             block_sigma = _broadcast_curvature(block_sigma, curvature_shape)
         else:
-            # The constant and linear components have one coefficient each.
+            # Each constant or linear component adds one column per group: (G, ) -> (G, 1).
             block_mu = pt.broadcast_to(block_mu, broadcast_shape).reshape((*base_shape, 1))
             block_sigma = pt.broadcast_to(block_sigma, broadcast_shape).reshape((*base_shape, 1))
 
@@ -122,6 +123,7 @@ def _build_component_coefficients(
                 value = pt.broadcast_to(component, base_shape or (1,)).reshape(base_shape)
 
         if block != "curvature":
+            # One basis column per component: () -> (1, ) or (G, ) -> (G, 1).
             value = value.reshape((*base_shape, 1))
         blocks.append(value)
 
@@ -133,7 +135,8 @@ def _build_component_coefficients(
 def _broadcast_curvature(value: ArrayLike | pt.Variable, shape: Shape) -> pt.Variable:
     value = pt.as_tensor_variable(value)
     if len(shape) == 2 and value.ndim == 1:
-        # Align axes before broadcasting to the target shape.
+        # Share each group's value across B_curv curvature columns.
+        # (G, ) -> (G, 1) -> (G, B_curv)
         value = value[:, None]
     return pt.broadcast_to(value, shape)
 
@@ -183,4 +186,5 @@ def build_smooth_term(
     param_dims = tuple(param_coords)
     param = build_smooth_coefficients(term, param_dims, model)
 
+    # Match the order of the flattened design columns: (G, B) -> (G * B, ).
     return flatten_data(model[data_name], coords), param.flatten()

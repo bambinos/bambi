@@ -38,7 +38,7 @@ def build_marginal_parameter(parameter, family, model: pm.Model):
             kwargs[key] = value
 
     if dist is pm.Dirichlet and dims:
-        # A scalar concentration applies to every component of the response simplex.
+        # A scalar concentration applies to every component of the simplex: () -> (K, ).
         shape = tuple(len(model.coords[dim]) for dim in dims)
         kwargs["a"] = pt.broadcast_to(kwargs["a"], shape)
         if shape[-1] == 1:

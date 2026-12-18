@@ -63,6 +63,7 @@ def build_conditional_parameter(
         )
         value = pt.as_tensor_variable(value)
         if value.ndim == 1 and len(dims) > 1:
+            # (n, ) -> (n, 1) to add the same value to each output.
             value = value[:, None]
         value = value + nonlinear_value
 
@@ -131,6 +132,7 @@ def build_additive_predictor(
 
     offset = _build_offset_terms(parameter_info.offset_terms, model)
     if param_spec.coefs_dim is not None and getattr(offset, "ndim", 0) == 1:
+        # (n, ) -> (n, 1) to share each observation's offset across K outputs.
         offset = offset[:, None]
     value += offset
 
@@ -151,7 +153,7 @@ _ENSURE_NDIM_MAPPING = {
 
 
 def _ensure_2d(x: pt.Variable) -> pt.Variable:
-    # Concatenation requires data arrays to be all 2d
+    # A single predictor contributes one column to the design matrix: (n, ) -> (n, 1).
     if x.ndim == 1:
         return x[:, np.newaxis]
     return x
@@ -199,6 +201,7 @@ def _build_common_and_intercept(
             data_list.append(_ensure_2d(data))
             param_list.append(ensure_ndim(param))
 
+        # p is the sum of the column counts p_j of the common terms.
         params = pt.concatenate(param_list, axis=0)  # (p, ) or (p, K)
         data = pt.concatenate(data_list, axis=1)  # (n, p)
 
@@ -209,7 +212,8 @@ def _build_common_and_intercept(
             offset = pt.dot(means, params)
             data = data - means
 
-        # (n, ) or (n, K)
+        # (n, p) @ (p, )   -> (n, )
+        # (n, p) @ (p, K) -> (n, K)
         common_contribution = pt.dot(data, params)
 
     if intercept_term:
@@ -218,6 +222,7 @@ def _build_common_and_intercept(
         # The RV is on the original scale, but the design uses centered columns.
         if offset is not None:
             intercept = intercept + offset
+        # () -> (1, ) or (K, ) -> (1, K) to share the intercept across observations.
         intercept_contribution = ensure_ndim(intercept)
 
     return intercept_contribution + common_contribution
@@ -313,15 +318,17 @@ def _build_sparse_group_specific_dot(
         param_blocks.append(param)
         term_labels.append(term_info.term.label)
 
-    # Coefficients array: shape (q, ) or (q, K)
+    # q is the sum of the column counts q_j of the group-specific terms.
+    # (q, ) or (q, K)
     coefs = pt.concatenate(param_blocks, axis=0)
 
     is_univariate = coefs.ndim == 1
     if is_univariate:
-        # PyTensor expects 2D
+        # structured_dot requires a matrix: (q, ) -> (q, 1).
         coefs = coefs[:, np.newaxis]
 
-    # (n, ) or (n, K)
+    # (n, q) @ (q, 1) -> (n, 1)
+    # (n, q) @ (q, K) -> (n, K)
     dot_output = ps.structured_dot(matrix, coefs)
     if is_univariate:
         return dot_output.squeeze(), tuple(term_labels), matrix
