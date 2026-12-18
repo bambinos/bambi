@@ -137,22 +137,28 @@ def build_group_specific_term_idx(
         model=model,
     )
 
+    # Index G groups by n observations. C stands for an optional expression axis.
+    # Multivariate linear predictor: (G, C, K) -> (n, C, K)
+    # Univariate linear predictor:   (G, C)    -> (n, C)
     selected_param = flatten_group_axes(param_rv, len(dims_factor))[group_idx_data]
 
     if is_intercept:
         return selected_param, selected_param
 
     if dims_output and predictor_data is not None:
-        # (n, )    -> (n, 1)
-        # (n, q_j) -> (n, q_j, 1)
+        # (n, )  -> (n, 1)
+        # (n, C) -> (n, C, 1)
         predictor_data = predictor_data[..., np.newaxis]
 
-    # (n, ) * (n, )             -> (n, )
-    # (n, q_j) * (n, q_j)       -> (n, q_j)
-    # (n, K) * (n, 1)           -> (n, K)
-    # (n, q_j, K) * (n, q_j, 1) -> (n, q_j, K)
+    # (n, ) * (n, )         -> (n, )
+    # (n, C) * (n, C)       -> (n, C)
+    # (n, K) * (n, 1)       -> (n, K)
+    # (n, C, K) * (n, C, 1) -> (n, C, K)
     contribution = selected_param * predictor_data
     if dims_expr:
+        # Sum over all expression axes, e.g. C1 and C2 for a two-way interaction.
+        # Multivariate linear predictor: (n, C1, C2, K) -> (n, K)
+        # Univariate linear predictor:   (n, C1, C2)    -> (n, )
         axes = tuple(range(1, len(dims_expr) + 1))
         contribution = contribution.sum(axis=axes)
 

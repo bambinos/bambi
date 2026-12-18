@@ -124,6 +124,7 @@ def build_nonlinear_predictor(
             )
         dims = ("__obs__",) + next(iter(input_dims), ())
     # Align observation and response vectors before elementwise arithmetic.
+    # (n, ) -> (n, 1) and (K, ) -> (1, K) broadcast together to (n, K).
     if len(dims) > 1:
         response_dims = set(dims[1:])
         for name, value in values.items():

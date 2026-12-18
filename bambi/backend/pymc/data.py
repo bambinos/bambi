@@ -23,7 +23,7 @@ def shape_common_data(data: np.ndarray, coords: Coords) -> np.ndarray:
 
     if not coords:
         # Since we don't have coords, this must be a single numeric column.
-        # Data only has the "__obs__" dim.
+        # (n, 1) -> (n, )
         if data.ndim == 2 and data.shape[1] == 1:
             return data.flatten()
         if data.ndim > 1:
@@ -38,7 +38,7 @@ def shape_common_data(data: np.ndarray, coords: Coords) -> np.ndarray:
     coords_shape = tuple(len(coord) for coord in coords.values())
     coords_cardinality = np.prod(coords_shape)
 
-    # A vector is expantded into a single column matrix only when coords imply a single column.
+    # Keep the named axis even for a single level: (n, ) -> (n, 1).
     if data.ndim == 1:
         if coords_cardinality != 1:
             raise ValueError("Cannot reshape one-dimensional common term data to multiple levels.")
@@ -46,7 +46,7 @@ def shape_common_data(data: np.ndarray, coords: Coords) -> np.ndarray:
 
     # Convert design-matrix columns into an array of shape given by coords, including __obs__.
     if data.ndim == 2 and data.shape[1] == coords_cardinality:
-        # (__obs__, *coords)
+        # Two-way interaction: (n, C1 * C2) -> (n, C1, C2).
         return data.reshape((data.shape[0], *coords_shape))
 
     raise ValueError("Common term data shape does not match its coordinates.")

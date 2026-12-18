@@ -94,6 +94,7 @@ def build_hsgp_term(term_info: HSGPTermInfo, param_spec: ParamSpec, model: pm.Mo
 
             # Store it for later usage
             term.hsgp[level] = hsgp
+        # Stack G groups of B basis weights along the second axis: (B, ) -> (B, G).
         sqrt_psd = pt.stack(sqrt_psd_list, axis=1)
     else:
         (cov_func,) = covariance_functions
@@ -107,11 +108,12 @@ def build_hsgp_term(term_info: HSGPTermInfo, param_spec: ParamSpec, model: pm.Mo
         phi, sqrt_psd = term.hsgp.prior_linearized(hsgp_data)
 
     # Build weights coefficient
-    # Handle the case where the outcome is multivariate
+    # Share the weight scales across K outputs of the linear predictor.
     if param_spec.coefs_dim is not None:
         response_dims = tuple(coords_for_coefficients(param_spec, model))
         coeff_dims += response_dims
         contribution_dims += response_dims
+        # (B, ) -> (B, 1) or (B, G) -> (B, G, 1)
         sqrt_psd = sqrt_psd[..., np.newaxis]
 
     with model:
@@ -130,6 +132,7 @@ def build_hsgp_term(term_info: HSGPTermInfo, param_spec: ParamSpec, model: pm.Mo
         for i in range(len(term.by_levels)):
             contribution_list.append(pt.dot(phi_list[i], coeffs[:, i]))
         contribution_by_group = pt.stack(contribution_list, axis=1)
+        # (n, G) -> (n, ) or (n, G, K) -> (n, K)
         contribution = contribution_by_group[pt.arange(hsgp_data.shape[0]), by_data]
     # If there are no groups, it's a single dot product
     else:

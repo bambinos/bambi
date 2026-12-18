@@ -75,6 +75,7 @@ def add_new_dense_group_specific_contributions(
                 new = _create_new_group_coefficients(rv, len(plan.groups_new), plan.factor_ndim)
                 coefficients = pt.concatenate([coefficients, new], axis=0)
 
+            # With new groups, e.g. (G + G_new, C, K) -> (n, C, K).
             replacement = replace_vars_in_graphs([coefficients[effective_idx]], memo)[0]
             parameter_graph = group_specific_state.parameters[plan.parameter_label]
 
@@ -138,11 +139,15 @@ def add_new_sparse_group_specific_contributions(
             block = sparse_coefficient_block(coefficients, is_univariate)
             coefficient_blocks.append(replace_vars_in_graphs([block], memo)[0])
 
+        # Here q includes the columns for new groups.
         coefficients = pt.concatenate(coefficient_blocks, axis=0)
         if is_univariate:
+            # structured_dot requires a matrix: (q, ) -> (q, 1).
             coefficients = coefficients[:, np.newaxis]
 
         sparse_matrix = replace_vars_in_graphs([parameter_graph.matrix], memo)[0]
+        # (n, q) @ (q, 1) -> (n, 1)
+        # (n, q) @ (q, K) -> (n, K)
         contribution = ps.structured_dot(sparse_matrix, coefficients)
         if is_univariate:
             contribution = contribution.squeeze()
@@ -322,6 +327,7 @@ def _build_sparse_group_specific_block(
 ) -> sp.csr_matrix:
     """Encode one term using factor-major, expression-minor CSR columns."""
     n_observations = predictor.shape[0]
+    # Keep a column axis even for an intercept: (n, ) -> (n, 1).
     predictor = predictor.reshape(n_observations, -1)
     expression_size = predictor.shape[1]
     groups_index = plan.groups_index
@@ -332,6 +338,7 @@ def _build_sparse_group_specific_block(
     ).ravel()
     values = predictor[valid].ravel()
     n_groups = plan.groups_n + len(plan.groups_new)
+    # Each group gets C expression columns: (n, C) -> (n, q_j), q_j = (G + G_new) * C.
     return sp.csr_matrix(
         (values, (rows, columns)),
         shape=(n_observations, n_groups * expression_size),
@@ -368,15 +375,18 @@ def _build_sparse_missing_group_contribution(
         predictor = pt.as_tensor_variable(predictor)
 
     if selected.ndim > predictor.ndim:
+        # (n, ) -> (n, 1) or (n, C) -> (n, C, 1) to share predictors across K outputs.
         predictor = predictor[..., np.newaxis]
 
     contribution = selected * predictor
     expression_ndim = len(term_info.expression_coords)
     if expression_ndim:
+        # (n, C) -> (n, ) or (n, C, K) -> (n, K) for one expression axis.
         contribution = contribution.sum(axis=tuple(range(1, expression_ndim + 1)))
 
     mask = pt.as_tensor_variable(unknown_mask)
     if contribution.ndim > 1:
+        # (n, ) -> (n, 1) to mask all K outputs for the same observations.
         mask = mask[..., np.newaxis]
     contribution = pt.where(mask, contribution, 0)
     return replace_vars_in_graphs([contribution], memo)[0]
@@ -407,6 +417,7 @@ def _create_new_group_coefficients(
     # PyTensor keeps one axis per factor.
     # Prediction indexes new combinations along a single axis,
     # leaving expression and response axes intact.
+    # Two crossed factors: (G1, G2, C, K) -> (1, G_new, C, K) -> (G_new, C, K).
     size = tuple(node.op.size_param(node))
     new_size = (1,) * (factor_ndim - 1) + (n_new_groups,) + size[factor_ndim:]
     draws = change_dist_size(rv, new_size)

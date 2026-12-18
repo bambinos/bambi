@@ -18,6 +18,7 @@ def flatten_data(data: pt.Variable, coords: Coords) -> pt.Variable:
         return data
     # The linear predictor is computed with dot(data, params),
     # so named term dimensions are flattened back into design-matrix columns.
+    # (n, C1, C2) -> (n, p_j) for an interaction with p_j = C1 * C2 columns.
     return data.reshape((data.shape[0], -1))
 
 
@@ -25,8 +26,9 @@ def flatten_param(param: pt.Variable, term_coords: Coords, response_coords: Coor
     if not term_coords:
         return param
 
-    # Match the flattened term data: dimensions collapse into one coefficient axis,
-    # while response dimensions stay separate.
+    # Match the flattened term data, keeping the K outputs of the linear predictor.
+    # Multivariate linear predictor: (C1, C2, K) -> (p_j, K)
+    # Univariate linear predictor:   (C1, C2)    -> (p_j, )
     response_shape = tuple(len(coord) for coord in response_coords.values())
     if response_shape:
         return param.reshape((-1, *response_shape))
@@ -93,7 +95,7 @@ def build_common_term(
     if coefficient is None:
         coefficient = build_coefficient(term, param_coords, model)
     else:
-        # Restore the term's own axes after slicing the block coefficients.
+        # Restore the term's axes after slicing the block, e.g. (p_j, K) -> (C1, C2, K).
         shape = tuple(len(coord) for coord in param_coords.values())
         coefficient = pm.Deterministic(
             param_name, coefficient.reshape(shape), dims=tuple(param_coords), model=model
@@ -128,7 +130,8 @@ def build_common_blocks(parameter, param_spec, model):
         }
         rv = dist.dist(**kwargs)
 
-        # Align from the right. For P columns and K logits, (K,) is shared across columns.
+        # Align from the right to share K outputs across the block's p columns.
+        # (K, ) -> (p, K)
         offset = len(shape) - rv.ndim
         if offset < 0 or any(
             size not in (1, shape[i]) for i, size in enumerate(rv.type.shape, start=offset)
