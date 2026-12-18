@@ -489,12 +489,14 @@ def test_sparse_categorical_prediction_uses_fitted_donors_for_missing_groups(mon
 
 
 @pytest.mark.parametrize("factor", ["g", "g:h"])
+@pytest.mark.parametrize("use_block", [False, True])
 @pytest.mark.parametrize("sparse", [False, True])
-def test_missing_groups_with_interaction(group_data, monkeypatch, factor, sparse):
+def test_missing_groups_with_interaction(group_data, monkeypatch, factor, use_block, sparse):
     """Missing groups use the donor's coefficient for the observed interaction levels."""
     monkeypatch.setattr(bmb.config, "SPARSE_DOT", sparse)
     data = group_data.assign(h=group_data.d)
-    model = bmb.Model(f"z ~ 0 + (0 + c:d|{factor})", data)
+    priors = {bmb.Block("group_specific"): bmb.R2D2M2()} if use_block else None
+    model = bmb.Model(f"z ~ 0 + (0 + c:d|{factor})", data, priors=priors)
     model.build()
     draws = model.prior_predictive(draws=8, random_seed=12)["prior"].dataset
     # Give every possible donor the same distinct value for each interaction cell.

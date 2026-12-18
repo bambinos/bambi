@@ -87,6 +87,22 @@ def test_plot_priors_selects_requested_term(term):
             plt.close(number)
 
 
+def test_plot_priors_with_r2d2_on_one_column():
+    """Test prior plots work for an R2D2 prior on one column, which has no constant weight."""
+    data = pd.DataFrame({"y": [1.0, 2.0, 3.0], "x": [0.0, 1.0, 2.0]})
+    model = bmb.Model("y ~ x", data, priors={bmb.Block("common"): bmb.R2D2()})
+    model.build()
+
+    existing_figures = set(plt.get_fignums())
+    try:
+        collection = model.plot_priors(random_seed=42)
+        assert {"R2", "x"} < set(collection.viz["plot"].data_vars)
+    finally:
+        # Close only figures created by this test.
+        for number in set(plt.get_fignums()) - existing_figures:
+            plt.close(number)
+
+
 @pytest.mark.parametrize(
     "priors",
     [
