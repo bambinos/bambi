@@ -79,8 +79,7 @@ explain which part of your analysis prompted the change.
 Be prepared to discuss your example with reviewers.
 
 If you're building a public record of open source work, consider what that record says about you.
-Sending agents to open PRs across projects you've never used may lead prospective collaborators
-to question your technical judgment and your respect for maintainers' time.
+Sending AI agents to open pull requests across multiple projects may not be as impressive as you think. It could lead future collaborators and employers to question your technical judgment and your respect for maintainers’ time.
 A single well-chosen fix that you can explain and
 see through review can do more for your reputation than dozens of automated PRs.
 
