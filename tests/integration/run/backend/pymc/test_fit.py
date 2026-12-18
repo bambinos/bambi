@@ -366,11 +366,12 @@ def test_fit_var_names(data_random_n100):
     assert set(result.posterior.data_vars) == {"continuous2"}
 
 
-def test_fit_var_names_unknown(data_random_n100):
+@pytest.mark.parametrize("var_names", ["mu", ["mu"]])
+def test_fit_var_names_unknown(data_random_n100, var_names):
     """Unknown var_names raise instead of silently sampling everything."""
     model = bmb.Model("continuous1 ~ continuous2", data_random_n100)
     with pytest.raises(ValueError, match="not sampled by default"):
-        model.fit(chains=1, draws=20, tune=20, var_names=["mu"])
+        model.fit(chains=1, draws=20, tune=20, var_names=var_names)
 
 
 def test_fit_var_names_rejected_for_vi(data_random_n100):
