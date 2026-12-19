@@ -89,6 +89,8 @@ reference:
         - Prior
         - Block
         - Param
+        - R2D2
+        - R2D2M2
     - title: Custom families
       contents:
         - Family

@@ -64,6 +64,7 @@ class Block:
     formula name. Each term's `predictor` contains its design
     columns before expansion by group. Return a dictionary with a prior for
     each term and any additional hyperparameters referenced through `Param`.
+    The built-in `R2D2` and `R2D2M2` priors allocate explained variance across a block.
 
     Examples
     --------

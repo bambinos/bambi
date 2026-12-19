@@ -5,6 +5,7 @@ import textwrap
 
 from bambi.defaults import get_default_prior
 from bambi.priors import Block, Param, Prior
+from bambi.priors.r2d2 import BLOCK_PRIORS, R2D2
 from bambi.terms import (
     CommonTerm,
     GroupSpecificTerm,
@@ -111,8 +112,9 @@ class ResolvedBlock:
     """A selection with either a joint coefficient prior or shared hyperparameters."""
 
     names: tuple[str, ...]
-    prior: Prior | None = None
+    prior: Prior | R2D2 | None = None
     hyperparameters: dict[str, Hyperparameter] = field(default_factory=dict)
+    inputs: dict[str, Param | Marginal] = field(default_factory=dict)
 
 
 class Conditional(ABC):
@@ -282,6 +284,8 @@ class Conditional(ABC):
                     raise ValueError(f"Overlapping priors for '{name}': {other} and {block}.")
                 owners[name] = block
 
+        # For each new or updated block, expand callable priors into individual term
+        # priors or keep the prior on the block for the backend to build its coefficients.
         for block, selection in blocks.items():
             if block not in priors:
                 continue
@@ -290,37 +294,51 @@ class Conditional(ABC):
             terms = {name: self.terms[name] for name in names}
             prior = priors[block]
 
-            if isinstance(prior, Prior):
+            if isinstance(prior, Prior) and prior.dist is None and prior.name in BLOCK_PRIORS:
+                # Treat `Prior("R2D2")` like `R2D2()` unless the user supplied `dist`.
+                kwargs = prior.args.copy()
+                if prior.noncentered is not None:
+                    kwargs["noncentered"] = prior.noncentered
+                prior = BLOCK_PRIORS[prior.name](**kwargs)
+
+            if isinstance(prior, R2D2):
+                # The backend needs both existing model parameters and the block's hyperparameters.
+                prior.validate(self, terms)
+                for name, hyperprior in prior.get_hyperpriors(terms).items():
+                    selection.hyperparameters[name] = Hyperparameter(name, hyperprior, self.spec)
+                selection.inputs = {name: Param(name) for name in prior.required_parameters}
+                selection.inputs.update(selection.hyperparameters)
+            elif isinstance(prior, Prior):
                 if any(isinstance(term, GroupSpecificTerm) for term in terms.values()):
                     raise ValueError("A joint coefficient prior only supports common terms.")
+            elif callable(prior):
+                # Resolving Param references modifies the priors returned by the callable.
+                expanded = deepcopy(prior(terms))
+                if not isinstance(expanded, dict) or not all(
+                    isinstance(key, str) and isinstance(value, Prior)
+                    for key, value in expanded.items()
+                ):
+                    raise ValueError(f"Expected a dictionary of priors for {block}.")
 
-                # PyMC derives each coefficient from the joint variable.
-                for term in terms.values():
-                    term.prior = None
-                selection.prior = prior
+                missing = set(names) - expanded.keys()
+                if missing:
+                    raise ValueError(f"Missing priors for {sorted(missing)} in {block}.")
+
+                # Once each term has its prior, the remaining entries define hyperparameters.
+                for name in names:
+                    self.terms[name].prior = expanded.pop(name)
+
+                selection.hyperparameters = {
+                    name: Hyperparameter(name, value, self.spec) for name, value in expanded.items()
+                }
                 continue
+            else:
+                raise ValueError(f"Expected a Prior, R2D2, R2D2M2 or callable for {block}.")
 
-            if not callable(prior):
-                raise ValueError(f"Expected a Prior or callable for {block}.")
-
-            # Resolving Param references modifies the priors returned by the callable.
-            expanded = deepcopy(prior(terms))
-            if not isinstance(expanded, dict) or not all(
-                isinstance(key, str) and isinstance(value, Prior) for key, value in expanded.items()
-            ):
-                raise ValueError(f"Expected a dictionary of priors for {block}.")
-
-            missing = set(names) - expanded.keys()
-            if missing:
-                raise ValueError(f"Missing priors for {sorted(missing)} in {block}.")
-
-            # Once each term has its prior, the remaining entries define hyperparameters.
-            for name in names:
-                self.terms[name].prior = expanded.pop(name)
-
-            selection.hyperparameters = {
-                name: Hyperparameter(name, value, self.spec) for name, value in expanded.items()
-            }
+            # The backend builds the block's coefficients together, so clear individual priors.
+            for term in terms.values():
+                term.prior = None
+            selection.prior = prior
 
         self.blocks = blocks
 
@@ -331,7 +349,7 @@ class Conditional(ABC):
 
         # Use the current aliases when building the model or its summary.
         for joint in self.blocks.values():
-            if joint.prior is None:
+            if not isinstance(joint.prior, Prior):
                 continue
 
             labels = ", ".join(self.terms[key].label for key in joint.names)
@@ -349,8 +367,9 @@ class Conditional(ABC):
         for term in self.terms.values():
             references.extend(parameter_references(term.prior))
 
-        for joint in self.blocks.values():
-            references.extend(parameter_references(joint.prior))
+        for block in self.blocks.values():
+            references.extend(parameter_references(block.prior))
+            references.extend(parameter_references(block.inputs))
 
         return references
 

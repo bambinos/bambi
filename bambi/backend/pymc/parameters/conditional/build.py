@@ -23,7 +23,9 @@ from bambi.config import config as bmb_config
 from bambi.families import Family
 from bambi.families.types import ParamSpec
 from bambi.parameters import ConditionalParameter
+from bambi.priors import R2D2
 
+from .r2d2 import build_r2d2_block
 from .state import (
     ConditionalInfo,
     DenseGroupSpecificParameterGraph,
@@ -56,6 +58,11 @@ def build_conditional_parameter(
     if parameter.is_nonlinear:
         # Ordinal probabilities have a response axis, but their predictor is scalar.
         predictor_spec = param_spec._replace(ndim=int(param_spec.coefs_dim is not None))
+
+    for block in parameter.blocks.values():
+        if isinstance(block.prior, R2D2):
+            build_r2d2_block(block, parameter_info, model)
+
     value = build_additive_predictor(parameter_info, predictor_spec, group_specific_state, model)
     if parameter.is_nonlinear:
         nonlinear_value, dims = build_nonlinear_predictor(
