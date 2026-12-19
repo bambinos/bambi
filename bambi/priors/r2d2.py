@@ -50,7 +50,7 @@ class R2D2:
     Scaling adjusts the prior and leaves the predictors and coefficients in the units
     specified in the formula. Bambi computes each standard deviation from the training
     data with `ddof=0`. For a constant column, Bambi warns and uses `s[j] = 1`.
-    With `scale=False`, use predictors on comparable scales. The realized fraction of
+    With `scale=False`, use standardized predictors. The realized fraction of
     variance explained can differ from `R2`.
 
     The posterior includes `R2` and the scale of each term's coefficients. For a term named
