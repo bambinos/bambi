@@ -225,6 +225,35 @@ def test_weighted_new_data(make_response, response_data):
         build_new_response_data(term, new[["weight"]], family, "log_likelihood")
 
 
+@pytest.mark.parametrize("purpose", ["prediction", "log_likelihood"])
+@pytest.mark.parametrize("missing", ["weight", "upper"])
+def test_weight_expression_rejects_partial_columns(make_response, response_data, purpose, missing):
+    """Partially supplied weight expressions report the missing columns."""
+    term = make_response("weighted(y, weight * upper)")
+    family = get_builtin_family("gaussian")
+    new = response_data.iloc[[1, 2]].drop(columns=missing)
+
+    with pytest.raises(
+        ValueError, match=f"Missing variables required for response weights: .*'{missing}'"
+    ):
+        build_new_response_data(term, new, family, purpose)
+
+
+@pytest.mark.parametrize("purpose", ["prediction", "log_likelihood"])
+@pytest.mark.parametrize("omit_weights", [False, True])
+def test_weight_expression_new_data(make_response, response_data, purpose, omit_weights):
+    """Complete expressions are evaluated and wholly absent weights default to one."""
+    term = make_response("weighted(y, weight * upper)")
+    family = get_builtin_family("gaussian")
+    new = response_data.iloc[[1, 2]].assign(weight=[2.0, 3.0], upper=[7.0, 8.0])
+    if omit_weights:
+        new = new.drop(columns=["weight", "upper"])
+
+    actual = build_new_response_data(term, new, family, purpose)
+
+    np.testing.assert_array_equal(actual["y__weights_data"], [1, 1] if omit_weights else [14, 24])
+
+
 def test_binomial_new_data(make_response, response_data):
     """Parameter predictions can default to one trial while response sampling requires trials."""
     term = make_response("prop(successes, trials)")

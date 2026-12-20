@@ -594,7 +594,11 @@ def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Pu
 
     data_dict = data.copy()
     data_dict[value_name] = value_data
-    if any(name not in data for name in variables.get("weights", ())):
+    weight_names = variables.get("weights", ())
+    missing_weights = [name for name in weight_names if name not in data]
+    if missing_weights and len(missing_weights) < len(weight_names):
+        raise ValueError(f"Missing variables required for response weights: {missing_weights}.")
+    if missing_weights:
         component = term.component
         value = component.evaluate_argument("x", data_dict)
         weights = np.ones(n)
