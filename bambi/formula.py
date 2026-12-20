@@ -55,9 +55,8 @@ class Formula:
 
     Nonlinear formulas support categorical, count-vector, ordinal, and compatible custom
     numeric vector families. Weighted, censored, truncated, and constrained scalar responses
-    are supported where the ordinary family supports the wrapper. New-data weighted predictions
-    use unit weights unless a weight column is supplied. See the nonlinear expressions guide
-    for supported dimensions, competing risks, and remaining restrictions.
+    are supported where the ordinary family supports the wrapper. See the nonlinear expressions
+    guide for supported dimensions, competing risks, and remaining restrictions.
 
     Examples
     --------

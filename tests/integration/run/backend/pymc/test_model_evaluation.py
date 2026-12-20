@@ -162,28 +162,29 @@ def test_weight_expressions_allow_response_prediction(expression):
     idata = xr.DataTree.from_dict(
         {"posterior": xr.Dataset({"Intercept": (("chain", "draw"), [[0.4]])})}
     )
-    new_data = data.iloc[:2].drop(columns="y")
+    new_data = data.iloc[:2][[]]
 
     result = model.predict(idata, data=new_data, kind="response", inplace=False)
 
     assert result.predictions["y"].sizes["__obs__"] == len(new_data)
 
 
-def test_missing_columns_in_weight_expression_default_to_one():
-    """Test missing weight-expression columns fall back to unit weights."""
+@pytest.mark.parametrize("missing", [["w"], ["z"], ["w", "z"]])
+def test_log_likelihood_requires_all_weight_variables(missing):
+    """Log-likelihood reports every missing variable in the weight expression."""
 
-    data = pd.DataFrame({"y": [1.0, 2.0, 3.0], "w": [3, 4, 5]})
-    model = bmb.Model("weighted(y, w - 2) ~ 1", data, priors={"sigma": 1})
+    data = pd.DataFrame({"y": [1.0, 2.0, 3.0], "w": [3, 4, 5], "z": [1, 2, 3]})
+    model = bmb.Model("weighted(y, w * z) ~ 1", data, priors={"sigma": 1})
     model.build()
     idata = xr.DataTree.from_dict(
         {"posterior": xr.Dataset({"Intercept": (("chain", "draw"), [[0.4]])})}
     )
-    new_data = data.iloc[:2][["y"]]
-    expected = stats.norm.logpdf(new_data["y"], 0.4)
+    new_data = data.drop(columns=missing)
 
-    result = model.compute_log_likelihood(idata, data=new_data, inplace=False)
+    with pytest.raises(ValueError, match="response weights") as exc:
+        model.compute_log_likelihood(idata, data=new_data, inplace=False)
 
-    np.testing.assert_allclose(result.log_likelihood["y"], [[expected]])
+    assert str(missing) in str(exc.value)
 
 
 def test_truncated_log_likelihood_recomputes_expression_bounds():
