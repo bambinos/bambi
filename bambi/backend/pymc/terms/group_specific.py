@@ -76,16 +76,20 @@ def build_group_specific_term_dot(
     # Register parameter
     dims_output = tuple(coords_for_coefficients(param_spec, model))
 
-    param_rv = build_distribution(
-        prior=term.prior,
-        label=param_name,
-        dims_expr=dims_expr,
-        dims_factor=dims_factor,
-        dims_output=dims_output,
-        noncentered=term.noncentered,
-        hyperprior_aliases=term.hyperprior_alias,
-        model=model,
-    )
+    if term.prior is None:
+        # An R2D2M2 block builds the coefficient before this step, leaving no term prior.
+        param_rv = model[param_name]
+    else:
+        param_rv = build_distribution(
+            prior=term.prior,
+            label=param_name,
+            dims_expr=dims_expr,
+            dims_factor=dims_factor,
+            dims_output=dims_output,
+            noncentered=term.noncentered,
+            hyperprior_aliases=term.hyperprior_alias,
+            model=model,
+        )
 
     return sparse_coefficient_block(param_rv, is_univariate=not dims_output)
 
@@ -126,16 +130,20 @@ def build_group_specific_term_idx(
     # Register parameter
     dims_output = tuple(coords_for_coefficients(param_spec, model))
 
-    param_rv = build_distribution(
-        prior=term.prior,
-        label=param_name,
-        dims_factor=dims_factor,
-        dims_expr=dims_expr,
-        dims_output=dims_output,
-        noncentered=term.noncentered,
-        hyperprior_aliases=term.hyperprior_alias,
-        model=model,
-    )
+    if term.prior is None:
+        # An R2D2M2 block builds the coefficient before this step, leaving no term prior.
+        param_rv = model[param_name]
+    else:
+        param_rv = build_distribution(
+            prior=term.prior,
+            label=param_name,
+            dims_factor=dims_factor,
+            dims_expr=dims_expr,
+            dims_output=dims_output,
+            noncentered=term.noncentered,
+            hyperprior_aliases=term.hyperprior_alias,
+            model=model,
+        )
 
     # Index G groups by n observations. C stands for an optional expression axis.
     # Multivariate linear predictor: (G, C, K) -> (n, C, K)

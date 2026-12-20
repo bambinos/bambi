@@ -3468,6 +3468,78 @@ class TestMulticolumnHorseshoe(ModelComparison):
         return model
 
 
+class TestR2D2M2(ModelComparison):
+    # Joint R2D2M2 prior for common and group-specific terms
+    # One component of phi per design column
+    data_fixture = "sleepstudy"
+
+    @staticmethod
+    def make_bambi_model(data):
+        block = bmb.Block("common", "group_specific")
+        return bmb.Model(
+            "Reaction ~ scale(Days) + (scale(Days) | Subject)",
+            data,
+            family="gaussian",
+            priors={block: bmb.Prior("R2D2M2", alpha=4, beta=6, a=0.25)},
+            categorical="Subject",
+        )
+
+    @staticmethod
+    def make_pymc_model(data):
+        y = data["Reaction"].to_numpy()
+        response_mean, response_scale = y.mean(), y.std()
+        days = Scale()(data["Days"]).to_numpy()
+        means, intercept_scale, _ = gaussian_prior_scales(y, days)
+        subjects, subject_codes = group_codes(data["Subject"])
+        coords = {"__obs__": range(len(y)), "Subject_dim": subjects, "phi_dim": range(3)}
+        model = pm.Model(coords=coords)
+
+        with model:
+            days_data = pm.Data("scale(Days)_data", days, dims="__obs__")
+            subject = pm.Data("Subject__idx", subject_codes, dims="__obs__")
+            observed = pm.Data("Reaction_data", y, dims="__obs__")
+
+            sigma = pm.HalfStudentT("sigma", nu=np.float64(4), sigma=response_scale, shape=())
+            r2 = pm.Beta("R2", alpha=np.float64(4), beta=np.float64(6))
+            phi = pm.Dirichlet("phi", a=np.full(3, 0.25))
+            model.named_vars_to_dims["phi"] = ("phi_dim",)
+
+            variance = r2 / (1 - r2)
+            scales = {
+                name: pm.Deterministic(f"{name}_scale", sigma * pt.sqrt(variance * phi[i]))
+                for i, name in enumerate(["scale(Days)", "1|Subject", "scale(Days)|Subject"])
+            }
+
+            slope = pm.Normal(
+                "scale(Days)", 0.0, scales["scale(Days)"], dims=(), transform=loc_scale_transform
+            )
+            intercept = pm.Normal("Intercept", response_mean, intercept_scale, shape=())
+            subject_intercepts = pm.Normal(
+                "1|Subject",
+                0.0,
+                scales["1|Subject"],
+                dims="Subject_dim",
+                transform=loc_scale_transform,
+            )
+            subject_slopes = pm.Normal(
+                "scale(Days)|Subject",
+                0.0,
+                scales["scale(Days)|Subject"],
+                dims="Subject_dim",
+                transform=loc_scale_transform,
+            )
+            group_effect = subject_intercepts[subject] + subject_slopes[subject] * days_data
+
+            centered_days_data = days_data[:, None] - means
+            common_effect = intercept + pt.dot(centered_days_data, slope[None])
+            mu_value = common_effect + group_effect
+            mu = pm.Deterministic("mu", mu_value, dims="__obs__")
+
+            pm.Normal("Reaction", mu, sigma, observed=observed, dims="__obs__")
+
+        return model
+
+
 class TestCustomLikelihood(ModelComparison):
     # Custom Gaussian likelihood with known and estimated variance components
     data_fixture = "measurements_with_known_error"

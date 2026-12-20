@@ -49,6 +49,10 @@
       subtitle: Learning gravity with Bayesian stats
       href: polynomial_regression.ipynb
       thumbnail: thumbnails/polynomial_regression.png
+    - title: Shrinkage priors
+      subtitle: The R2D2 prior with many predictors
+      href: r2d2_prior.ipynb
+      thumbnail: thumbnails/r2d2_prior.png
 - category: Generalized Linear Models
   description: ""
   tiles:

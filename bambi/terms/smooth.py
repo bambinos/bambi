@@ -4,7 +4,8 @@ import textwrap
 import formulae
 import numpy as np
 
-from bambi.priors import Param, Prior
+from bambi.priors.prior import Prior
+from bambi.priors.selection import Param
 from bambi.terms.base import BaseTerm
 
 

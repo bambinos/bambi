@@ -22,7 +22,8 @@ class Prior:
     noncentered : bool or None, optional
         Whether to use the non-centered parameterization for the coefficients of a term.
         By default (`None`), common terms use centered coefficients and group-specific terms
-        inherit `Model.noncentered`.
+        inherit `Model.noncentered`. The `R2D2` and `R2D2M2` block priors default to `True`
+        for all selected terms.
     kwargs : dict
         Optional keywords specifying the parameters of the named distribution.
 

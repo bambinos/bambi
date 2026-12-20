@@ -6,7 +6,7 @@ import numpy as np
 
 import formulae.terms
 
-from bambi.priors import Param
+from bambi.priors.selection import Param
 from bambi.terms.base import BaseTerm, VALID_PRIORS
 
 GP_VALID_PRIORS = tuple(value for value in VALID_PRIORS if value is not None) + (Param,)

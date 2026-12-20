@@ -92,14 +92,17 @@ def build_common_term(
     response_coords = coords_for_coefficients(param_spec, model)
 
     param_coords = coords | response_coords
-    if coefficient is None:
-        coefficient = build_coefficient(term, param_coords, model)
-    else:
+    if coefficient is not None:
         # Restore the term's axes after slicing the block, e.g. (p_j, K) -> (C1, C2, K).
         shape = tuple(len(coord) for coord in param_coords.values())
         coefficient = pm.Deterministic(
             param_name, coefficient.reshape(shape), dims=tuple(param_coords), model=model
         )
+    elif term.prior is None:
+        # R2D2 and R2D2M2 blocks build the coefficient before this step, leaving no term prior.
+        coefficient = model[param_name]
+    else:
+        coefficient = build_coefficient(term, param_coords, model)
 
     data = flatten_data(model[data_name], coords)
     param = flatten_param(coefficient, coords, response_coords)
