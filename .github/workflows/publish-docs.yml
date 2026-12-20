@@ -29,7 +29,7 @@ jobs:
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
         with:
-          version: 1.10.18
+          version: 1.11.9
 
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
@@ -40,8 +40,32 @@ jobs:
         shell: bash
         run: |
           pixi run -e docs great-docs versions --check
-          pixi run -e docs great-docs build
-          touch docs/_site/.nojekyll
+
+          # Quarto can hit a temporary Sass cache lock when rendering stable and dev in parallel.
+          # Retry from a clean build so partial output can't pass validation.
+          for attempt in 1 2 3; do
+            echo "Building documentation (attempt $attempt of 3)"
+            rm -rf docs/_site docs/_quarto
+
+            if pixi run -e docs great-docs build; then
+              # Great Docs can exit successfully when only one version rendered.
+              missing=()
+              for file in docs/_site/{,v/dev/}{index.html,reference/index.html}; do
+                [[ -f "$file" && -s "$file" ]] || missing+=("$file")
+              done
+              if (( ${#missing[@]} == 0 )); then
+                touch docs/_site/.nojekyll
+                exit 0
+              fi
+              error="Missing or empty documentation files: ${missing[*]}"
+            else
+              error="Great Docs build failed with exit code $?"
+            fi
+            echo "$error" >&2
+          done
+
+          echo "::error::Documentation build failed after 3 attempts. $error"
+          exit 1
 
       - name: Save documentation artifact
         uses: actions/upload-artifact@v7
