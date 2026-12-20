@@ -5,7 +5,14 @@ import pytensor.tensor as pt
 import pytest
 from scipy.special import erf, erfc, expit, logit, ndtr, ndtri
 from bambi.backend.pymc.nonlinear import evaluate_expression
-from bambi.nonlinear import NonlinearExpression, parameter_dependency_order, split_predictor
+from bambi.nonlinear import (
+    NonlinearExpression,
+    ParameterDependencyGraph,
+    parameter_dependency_order,
+    split_predictor,
+)
+from bambi.parameters import Hyperparameter, MarginalCoefficient
+from bambi.priors import Param, Prior
 
 
 def evaluate_nonlinear_expression(expression, data):
@@ -283,6 +290,23 @@ def test_decimal_numeric_literals(literal, wrapper):
     values = {"a": pt.as_tensor_variable(1.0), "x": pt.as_tensor_variable(2.0)}
     result = evaluate_expression(expression.root, values).eval()
     np.testing.assert_allclose(result, 2 + float(literal))
+
+
+def test_graph_binds_prior_references_on_creation():
+    """New and previously resolved references bind to the nodes of the new graph."""
+    previous = Hyperparameter("location", Prior("Normal"), spec=None)
+    prior = Prior("Normal", mu=previous, sigma=Param("scale"))
+    nodes = {
+        "location": Hyperparameter("location", Prior("Normal"), spec=None),
+        "scale": Hyperparameter("scale", Prior("HalfNormal"), spec=None),
+        "a": MarginalCoefficient("a", prior, spec=None),
+    }
+    dependencies = {"location": (), "scale": (), "a": ("location", "scale")}
+
+    graph = ParameterDependencyGraph(nodes, dependencies, tuple(nodes))
+
+    assert graph.nodes["a"].prior.args["mu"] is nodes["location"]
+    assert graph.nodes["a"].prior.args["sigma"] is nodes["scale"]
 
 
 def test_parameter_dependency_order_is_stable_and_topological():

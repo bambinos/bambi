@@ -374,6 +374,12 @@ class ParameterDependencyGraph:
     dependencies: dict[str, tuple[str, ...]]
     order: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        # Bind prior arguments to this graph's nodes so they reflect later alias changes.
+        for quantity in self.nodes.values():
+            for args, key in quantity.prior_references:
+                args[key] = self.nodes[args[key].name]
+
     @property
     def expression_nodes(self):
         """Conditional quantities defined by expressions."""

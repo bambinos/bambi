@@ -166,19 +166,29 @@ class Model:  # pylint: disable=too-many-public-methods
         if not isinstance(data, pd.DataFrame):
             raise ValueError("'data' must be a pandas DataFrame.")
 
-        # attributes that are set later
-        self.parameters = {}
-        self.built = False  # build()
-
-        self.family = None  # _add_response()
-        self.backend = None  # _set_backend()
-
         self.auto_scale = auto_scale
+        self.center_predictors = center_predictors
         self.dropna = dropna
         self.formula = formula
         self.noncentered = noncentered
         self.potentials = potentials
-        self.center_predictors = center_predictors
+
+        # Set by `_set_family()`.
+        self.family = None
+
+        # Set later in `__init__` when processing the formulas.
+        self.data = None  # Returned by `prepare_data()`.
+        self.response_term = None
+        self._response_component = None
+        self._formula_dependencies = {}
+
+        # Set in `__init__` and updated by `set_priors()`.
+        self.parameters = {}
+        self.parameter_graph = None
+
+        # Set by `build()`. Both `set_priors()` and `set_alias()` invalidate the build.
+        self.backend = None
+        self.built = False
 
         # Prevent modification of user-suplied priors.
         priors = {} if priors is None else deepcopy(priors)
@@ -371,10 +381,11 @@ class Model:  # pylint: disable=too-many-public-methods
         parameter_order = parameter_dependency_order(dependencies, declaration_order)
 
         # Build non-linear coefficients and parameters in the appropriate order
+        parameters = {}
         nonlinear_coefficients = {}
         for name in parameter_order:
             if name in marginal_params:
-                self.parameters[name] = MarginalParameter(name, priors.get(name), self)
+                parameters[name] = MarginalParameter(name, priors.get(name), self)
                 continue
 
             if name in nonlinear_params and name not in parameters_config:
@@ -428,7 +439,7 @@ class Model:  # pylint: disable=too-many-public-methods
                     },
                 )
             else:
-                self.parameters[name] = ConditionalParameter(
+                parameters[name] = ConditionalParameter(
                     name=name,
                     design=design,
                     priors=parameter_priors,
@@ -444,13 +455,14 @@ class Model:  # pylint: disable=too-many-public-methods
                 )
 
         self._formula_dependencies = dependencies
-        self.parameter_graph = self._build_parameter_graph(
-            self.parameters | nonlinear_coefficients, priors
-        )
+        quantities = parameters | nonlinear_coefficients
+        for quantity in quantities.values():
+            quantity.build_priors()
+        nodes, dependencies, order = self._prepare_parameter_dependencies(quantities, priors)
 
         # Validate per-parameter noncentered dict, now that all parameters are known.
         if isinstance(self.noncentered, dict):
-            valid_parameters = set(self._quantities)
+            valid_parameters = set(nodes)
             unknown = set(self.noncentered) - valid_parameters
             if unknown:
                 raise ValueError(
@@ -458,8 +470,10 @@ class Model:  # pylint: disable=too-many-public-methods
                     f"Valid parameter names for this model: {sorted(valid_parameters)}."
                 )
 
-        # Build priors
-        self._build_priors()
+        scale_priors(self, nodes)
+
+        self.parameters = parameters
+        self.parameter_graph = ParameterDependencyGraph(nodes, dependencies, order)
 
     @property
     def _quantities(self):
@@ -691,6 +705,15 @@ class Model:  # pylint: disable=too-many-public-methods
         group_specific : Prior, int, float or None, optional
             A prior specification to apply to all group specific terms included in the model.
         """
+        # This method performs the following steps:
+        #
+        # 1. Group updates by parameter and resolve precedence.
+        # 2. Copy the affected parameters and terms.
+        # 3. Apply updates, fill in defaults and validate prior values.
+        # 4. Validate dependencies and scale priors.
+        # 5. Transfer the changes to the original nodes.
+        # 6. Build the new graph and mark the model for rebuilding.
+
         priors = deepcopy(priors) if priors is not None else {}
         parent_name = self.family.likelihood.parent
         parent = self.parameters[parent_name]
@@ -708,45 +731,53 @@ class Model:  # pylint: disable=too-many-public-methods
             )
 
         # Bare names override keyword arguments. Nested parent priors take precedence.
-        nodes = self._quantities.copy()
+        quantities = self._quantities.copy()
         updates = {}
         for name, prior in priors.items():
-            if name not in nodes:
+            if name not in quantities:
                 parent_priors[name] = prior
                 continue
-            if isinstance(nodes[name], Conditional) and not isinstance(prior, dict):
+            if isinstance(quantities[name], Conditional) and not isinstance(prior, dict):
                 raise ValueError(f"Priors for conditional parameter '{name}' must be a dictionary.")
             updates[name] = prior
 
         if parent.design is not None and parent_priors:
             updates[parent_name] = parent_priors | updates.get(parent_name, {})
 
-        # Apply updates to copies so the original model stays unchanged until validation passes.
-        for name, prior in updates.items():
-            quantity = copy(nodes[name])
-            if isinstance(quantity, Conditional):
-                quantity.terms = {key: copy(term) for key, term in quantity.terms.items()}
-            quantity.update_priors(prior)
-            nodes[name] = quantity
+        # Scaling can also change priors not mentioned in the update.
+        affected = set(updates)
+        if self.auto_scale:
+            affected.update(self.parameters)
 
-        graph = self._build_parameter_graph(nodes, priors)
+        for name in affected:
+            node = copy(quantities[name])
+            if isinstance(node, Conditional):
+                node.terms = {key: copy(term) for key, term in node.terms.items()}
+            quantities[name] = node
+
+        for name, prior in updates.items():
+            quantities[name].update_priors(prior)
+            quantities[name].build_priors()
+
+        nodes, dependencies, order = self._prepare_parameter_dependencies(quantities, priors)
+        scale_priors(self, nodes)
 
         # Formulas can share coefficient objects, so keep the original nodes.
-        for name in updates.keys() & graph.nodes.keys():
+        for name in affected & nodes.keys():
             current = self._quantities[name]
-            updated = graph.nodes[name]
+            updated = nodes[name]
             if isinstance(current, Conditional):
                 current.blocks = updated.blocks
                 current.terms = updated.terms
             else:
                 current.prior = updated.prior
-            graph.nodes[name] = current
-        self.parameter_graph = graph
-        self._build_priors()
+            nodes[name] = current
+
+        self.parameter_graph = ParameterDependencyGraph(nodes, dependencies, order)
         self.built = False
 
-    def _build_parameter_graph(self, quantities, priors):
-        """Combine dependencies from formulas and priors."""
+    def _prepare_parameter_dependencies(self, quantities, priors):
+        """Collect reachable nodes, validate dependencies and determine evaluation order."""
         # Rebuild from the formulas so unreferenced hyperparameters drop out.
         nodes = {
             name: node for name, node in quantities.items() if name in self._formula_dependencies
@@ -804,17 +835,7 @@ class Model:  # pylint: disable=too-many-public-methods
 
         order = parameter_dependency_order(dependencies, tuple(nodes))
         self._check_prior_names(priors | block_parameters, nodes)
-        return ParameterDependencyGraph(nodes, dependencies, order)
-
-    def _build_priors(self):
-        nodes = self._quantities
-        for quantity in nodes.values():
-            quantity.build_priors()
-            # Replace each Param with its Marginal so priors reflect later alias changes.
-            for args, key in quantity.prior_references:
-                args[key] = nodes[args[key].name]
-
-        scale_priors(self)
+        return nodes, dependencies, order
 
     def _check_prior_names(self, priors, nodes):
         """Report names in `priors` that don't match any term or parameter."""
