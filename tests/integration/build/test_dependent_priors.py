@@ -44,6 +44,26 @@ def test_shared_parameter_dependencies(group_data, update):
         assert graph["scale"] in ancestors([graph[name]])
 
 
+def test_auto_scaling_preserves_parameter_references(group_data):
+    """Automatic scaling preserves references through a change to a hyperprior."""
+    prior = bmb.Prior("Normal", sigma=bmb.Param("sigma"), auto_scale=True)
+    priors = {
+        "Intercept": prior,
+        "x": prior,
+        "sigma": bmb.Prior("HalfNormal", sigma=bmb.Param("tau"), auto_scale=True),
+        "tau": bmb.Prior("HalfNormal", sigma=1),
+    }
+    model = bmb.Model("z ~ x", group_data, priors=priors)
+
+    model.set_priors({"tau": bmb.Prior("HalfNormal", sigma=2)})
+
+    nodes = model.parameter_graph.nodes
+    for term in nodes["mu"].terms.values():
+        assert term.prior.args["sigma"] is nodes["sigma"]
+    assert nodes["sigma"].prior.args["sigma"] is nodes["tau"]
+    assert nodes["tau"].prior.args["sigma"] == 2
+
+
 def test_reused_prior_binds_to_each_model(group_data):
     """Updating one model leaves the other model and the original prior unchanged."""
     prior = bmb.Prior("Normal", sigma=bmb.Param("sigma"))
