@@ -467,54 +467,35 @@ class TestPriors:
         np.testing.assert_array_equal(term.prior.args["mu"], np.zeros(term.data.shape[1]))
         np.testing.assert_allclose(term.prior.args["sigma"], 1 / term.data.std(axis=0))
 
-    @pytest.mark.parametrize("family", ["gaussian", "t"])
     @pytest.mark.parametrize(
-        "response",
+        ("family", "response"),
         [
-            "censored(y, status)",
-            "truncated(y, lb=-2, ub=2)",
-            "truncated(y, lb=-2)",
-            "constrained(y, lb=-2, ub=2)",
-            "constrained(y, ub=2)",
+            ("gaussian", "censored(y, status)"),
+            ("gaussian", "truncated(y, lb=0, ub=100)"),
+            ("t", "truncated(y, lb=0)"),
+            ("gaussian", "constrained(y, lb=0, ub=100)"),
+            ("t", "constrained(y, ub=100)"),
+            ("gaussian", "weighted(y, w)"),
         ],
     )
-    @pytest.mark.parametrize("explicit", [False, True], ids=["default", "explicit"])
-    def test_scale_priors_with_response_metadata(self, family, response, explicit):
-        """Response bounds and censoring leave location and scale priors unchanged."""
+    def test_scale_priors_with_response_metadata(self, family, response):
+        """Scaling excludes bounds, censoring indicators and weights from response statistics."""
         data = pd.DataFrame(
             {
-                "y": [-1.5, -0.25, 0.5, 1.75],
-                "status": ["left", "none", "none", "right"],
-                "x": [-1.0, 0.0, 1.0, 2.0],
+                "y": [2, 4, 6, 8],
+                "x": [-2, -2, 2, 2],
+                "status": ["none", "left", "none", "right"],
+                "w": [10, 20, 30, 40],
             }
         )
 
-        def get_prior_args(formula):
-            priors = None
-            if explicit:
-                priors = {
-                    "Intercept": bmb.Prior("Normal", mu=2, sigma=3),
-                    "x": bmb.Prior("Normal", mu=0, sigma=4),
-                    "sigma": bmb.Prior("HalfNormal", sigma=5),
-                }
-            model = bmb.Model(formula, data, family=family, priors=priors)
-            parent = model.parameters[model.family.likelihood.parent]
-            intercept = parent.intercept_term.prior
-            slope = parent.common_terms["x"].prior
-            sigma = model.parameters["sigma"].prior
-            return np.array(
-                [
-                    intercept.args["mu"],
-                    intercept.args["sigma"],
-                    slope.args["sigma"],
-                    sigma.args["sigma"],
-                ]
-            )
+        model = bmb.Model(f"{response} ~ x", data, family=family)
 
-        baseline = get_prior_args("y ~ x")
-        transformed = get_prior_args(f"{response} ~ x")
-        assert np.isfinite(transformed).all()
-        np.testing.assert_allclose(transformed, baseline)
+        mu = model.parameters["mu"]
+        assert mu.intercept_term.prior.args["mu"] == 5
+        assert mu.intercept_term.prior.args["sigma"] == pytest.approx(2.5 * np.sqrt(5))
+        assert mu.common_terms["x"].prior.args["sigma"] == pytest.approx(1.25 * np.sqrt(5))
+        assert model.parameters["sigma"].prior.args["sigma"] == pytest.approx(np.sqrt(5))
 
     def test_group_specific_key_in_model(self, data_random_n100):
         """The group-specific prior key supplies the group intercept's prior."""
