@@ -3,8 +3,8 @@ import pymc as pm
 import pytensor.tensor as pt
 import pytest
 
+from bambi.backend.pymc.terms.coefs import build_distribution
 from bambi.backend.pymc.terms.group_specific import (
-    build_distribution,
     flatten_group_axes,
     sparse_coefficient_block,
 )
