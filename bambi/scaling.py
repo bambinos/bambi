@@ -1,3 +1,4 @@
+from copy import copy
 import warnings
 
 import numpy as np
@@ -10,7 +11,7 @@ from bambi.families.builtin import (
     StudentT,
     VonMises,
 )
-from bambi.parameters import MarginalParameter
+from bambi.parameters import MarginalParameter, parameter_references
 from bambi.priors.prior import Prior
 from bambi.priors.r2d2 import R2D2
 from bambi.utils import interaction_axes
@@ -18,8 +19,10 @@ from bambi.utils import interaction_axes
 _NORMAL_STD = 2.5
 
 
-def scale_priors(model):
-    main_parameter = model.parameters[model.family.likelihood.parent]
+def scale_priors(model, parameters=None):
+    if parameters is None:
+        parameters = model.parameters
+    main_parameter = parameters[model.family.likelihood.parent]
 
     # R2D2 controls predictor scaling independently of the model's automatic priors.
     for block in main_parameter.blocks.values():
@@ -56,7 +59,7 @@ def scale_priors(model):
         response_std = 1
 
     # Scale marginal parameters
-    _scale_marginal_parameters(model, response_std)
+    _scale_marginal_parameters(model, parameters, response_std)
 
     if main_parameter.is_nonlinear:
         return
@@ -66,9 +69,7 @@ def scale_priors(model):
 
     # Scale common terms.
     for name, term in common_terms.items():
-        auto_scale = getattr(term.prior, "auto_scale", False)
-        is_normal = getattr(term.prior, "name", None) == "Normal"
-        if auto_scale and is_normal:
+        if _can_scale_common_prior(term.prior):
             _scale_common_normal(model, term, response_std)
             common_sigmas[name] = term.prior.args["sigma"]
 
@@ -79,45 +80,46 @@ def scale_priors(model):
 
     # Scale intercept.
     intercept = main_parameter.intercept_term
-    if intercept is not None:
-        auto_scale = getattr(intercept.prior, "auto_scale", False)
-        is_normal = getattr(intercept.prior, "name", None) == "Normal"
-        if auto_scale and is_normal:
-            _scale_intercept_normal(model, intercept, intercept_stats)
+    if intercept is not None and _can_scale_common_prior(intercept.prior):
+        _scale_intercept_normal(model, intercept, intercept_stats)
 
     # Scale group-specific terms.
     for term in main_parameter.group_specific_terms.values():
-        if not getattr(term.prior, "auto_scale", False):
+        if not _can_auto_scale(term.prior):
             continue
 
         if getattr(term.prior.args.get("sigma"), "name", None) == "HalfNormal":
             _scale_group_specific_half_normal(term, intercept_stats, response_std)
 
-    # Scale smooth terms.
-    for term in main_parameter.smooth_terms.values():
-        _scale_smooth_priors(term, response_std, intercept_stats)
+    # Smooth terms share their prior dictionaries until all scales are known.
+    smooth_updates = [
+        (term, _scale_smooth_priors(term, response_std, intercept_stats))
+        for term in main_parameter.smooth_terms.values()
+    ]
+    for term, scaled in smooth_updates:
+        term.prior.update(scaled)
 
 
-def _scale_marginal_parameters(model, response_std):
+def _scale_marginal_parameters(model, parameters, response_std):
     """Scale priors for response parameters when the family requires it."""
     if isinstance(model.family, (Gaussian, StudentT)):
-        sigma = model.parameters["sigma"]
-        if isinstance(sigma, MarginalParameter) and getattr(sigma.prior, "auto_scale", False):
+        sigma = parameters["sigma"]
+        if isinstance(sigma, MarginalParameter) and _can_auto_scale(sigma.prior):
             sigma.prior = Prior("HalfStudentT", nu=4, sigma=response_std)
     elif isinstance(model.family, VonMises):
-        kappa = model.parameters["kappa"]
-        if isinstance(kappa, MarginalParameter) and getattr(kappa.prior, "auto_scale", False):
+        kappa = parameters["kappa"]
+        if isinstance(kappa, MarginalParameter) and _can_auto_scale(kappa.prior):
             kappa.prior = Prior("HalfStudentT", nu=4, sigma=response_std)
     elif isinstance(model.family, Cumulative):
-        threshold = model.parameters["threshold"]
+        threshold = parameters["threshold"]
         if (
             isinstance(threshold, MarginalParameter)
+            and _can_auto_scale(threshold.prior)
             and threshold.prior.name == "Normal"
-            and getattr(threshold.prior, "auto_scale", False)
         ):
             response_level_n = len(model.response_term.levels)
             mu = np.round(np.linspace(-2, 2, num=response_level_n - 1), 2)
-            threshold.prior.update(mu=mu, sigma=1, transform="ordered")
+            threshold.prior = _scale_prior(threshold.prior, mu=mu, sigma=1, transform="ordered")
 
 
 def _scale_common_normal(model, term, response_std):
@@ -128,7 +130,7 @@ def _scale_common_normal(model, term, response_std):
         shape = _interaction_shape(term.term)
         mu = mu.reshape(shape)
         sigma = sigma.reshape(shape)
-    term.prior.update(mu=mu, sigma=sigma)
+    term.prior = _scale_prior(term.prior, mu=mu, sigma=sigma)
 
 
 def _scale_intercept_normal(model, term, intercept_stats):
@@ -137,7 +139,7 @@ def _scale_intercept_normal(model, term, intercept_stats):
     else:
         mu, sigma = intercept_stats
 
-    term.prior.update(mu=mu, sigma=sigma)
+    term.prior = _scale_prior(term.prior, mu=mu, sigma=sigma)
 
 
 def _scale_group_specific_half_normal(term, intercept_stats, response_std):
@@ -157,21 +159,23 @@ def _scale_group_specific_half_normal(term, intercept_stats, response_std):
     if term.expr.kind == "interaction" and sigma.size > 1:
         # (C1 * C2, ) -> (C1, C2) for a two-way interaction shared across G groups.
         sigma = sigma.reshape(_interaction_shape(term.expr))
-    term.prior.args["sigma"].update(sigma=sigma)
+    hyperprior = _scale_prior(term.prior.args["sigma"], sigma=sigma)
+    term.prior = _scale_prior(term.prior, sigma=hyperprior)
 
 
 def _scale_smooth_priors(term, response_std, intercept_stats):
     """Scale priors for a smooth term's constant, linear and curvature components."""
     prior = term.prior
+    scaled = {}
 
     constant = prior.get("constant")
-    if isinstance(constant, Prior) and constant.auto_scale and constant.name == "Normal":
+    if _can_auto_scale(constant) and constant.name == "Normal":
         mu, sigma = intercept_stats
-        constant.update(mu=mu, sigma=sigma)
+        scaled["constant"] = _scale_prior(constant, mu=mu, sigma=sigma)
 
     # Not all smooth terms have a linear component.
     linear = prior.get("linear")
-    if isinstance(linear, Prior) and linear.auto_scale and linear.name == "Normal":
+    if _can_auto_scale(linear) and linear.name == "Normal":
         linear_index = term.null_space_dimension - 1
         if term.by_levels is None:
             linear_sigma = _get_normal_slope_sigma(term.data[:, linear_index], response_std)
@@ -185,13 +189,15 @@ def _scale_smooth_priors(term, response_std, intercept_stats):
                 )
                 for i in range(len(term.by_levels))
             ]
-        linear.update(mu=0, sigma=linear_sigma)
+        scaled["linear"] = _scale_prior(linear, mu=0, sigma=linear_sigma)
 
     curvature = prior["curvature"]
-    if isinstance(curvature, Prior) and curvature.auto_scale and curvature.name == "Normal":
+    if _can_auto_scale(curvature) and curvature.name == "Normal":
         sigma = curvature.args.get("sigma")
-        if isinstance(sigma, Prior) and sigma.name == "HalfNormal" and sigma.auto_scale:
-            sigma.update(sigma=response_std)
+        if _can_auto_scale(sigma) and sigma.name == "HalfNormal":
+            hyperprior = _scale_prior(sigma, sigma=response_std)
+            scaled["curvature"] = _scale_prior(curvature, sigma=hyperprior)
+    return scaled
 
 
 def _get_common_term_stats(term, model, response_std):
@@ -253,6 +259,26 @@ def _get_normal_slope_sigma(x, response_std):
     """Compute the scale for a Normal slope prior."""
     inv_x_std = _safe_inverse_std(x, context="a slope term")
     return _NORMAL_STD * response_std * inv_x_std
+
+
+def _can_auto_scale(prior):
+    # Replacing a parameter reference with a number would disconnect it from the graph.
+    return isinstance(prior, Prior) and prior.auto_scale and not parameter_references(prior)
+
+
+def _can_scale_common_prior(prior):
+    return (
+        _can_auto_scale(prior)
+        and prior.name == "Normal"
+        and not any(isinstance(arg, Prior) for arg in prior.args.values())
+    )
+
+
+def _scale_prior(prior, **kwargs):
+    scaled = copy(prior)
+    scaled.args = prior.args.copy()
+    scaled.update(**kwargs)
+    return scaled
 
 
 def _is_bernoulli_and_sigmoid_like(model):

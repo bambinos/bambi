@@ -17,6 +17,26 @@ from bambi.terms import (
 from bambi.terms.utils import is_hsgp_term, is_smooth_term
 
 
+def parameter_references(
+    prior: Prior | R2D2 | dict[str, object] | int | float | None,
+) -> list[tuple[dict[str, object], str]]:
+    """Return each `(args, key)` where `args[key]` holds a `Param` or a resolved `Marginal`.
+
+    Each `args` is the original dictionary, so callers can update nested priors in place.
+    """
+    args = prior.args if isinstance(prior, Prior) else prior
+    if not isinstance(args, dict):
+        return []
+
+    references = []
+    for key, arg in args.items():
+        if isinstance(arg, (Param, Marginal)):
+            references.append((args, key))
+        elif isinstance(arg, (Prior, dict)):
+            references.extend(parameter_references(arg))
+    return references
+
+
 class Marginal(ABC):
     """A modeled quantity with a direct prior and no covariate formula."""
 
@@ -64,22 +84,8 @@ class Marginal(ABC):
             raise ValueError(f"The parameter '{self.name}' needs a prior.")
 
     @property
-    def prior_references(self):
+    def prior_references(self) -> list[tuple[dict[str, object], str]]:
         return parameter_references(self.prior)
-
-
-def parameter_references(value):
-    """Return (args, key) pairs for parameter references, including those in nested priors."""
-    references = []
-    if isinstance(value, Prior):
-        value = value.args
-    if isinstance(value, dict):
-        for key, arg in value.items():
-            if isinstance(arg, (Param, Marginal)):
-                references.append((value, key))
-            elif isinstance(arg, (Prior, dict)):
-                references.extend(parameter_references(arg))
-    return references
 
 
 class Hyperparameter(Marginal):
@@ -378,7 +384,7 @@ class Conditional(ABC):
         return {name for block in self.blocks.values() for name in block.names}
 
     @property
-    def prior_references(self):
+    def prior_references(self) -> list[tuple[dict[str, object], str]]:
         references = []
         for term in self.terms.values():
             references.extend(parameter_references(term.prior))

@@ -40,6 +40,20 @@ def prior_model():
     return make_model
 
 
+def test_shared_prior_scales_each_slope_independently(prior_model):
+    """Slopes supplied the same prior get separate scales in their predictor units."""
+    data = pd.DataFrame({"y": [0, 2, 2, 0], "x": [0, 2, 0, 2], "z": [0, 0, 4, 4]})
+    prior = Prior("Normal", auto_scale=True, mu=0, sigma=1)
+    model = prior_model("y ~ x + z", data, priors={"common": prior})
+
+    scale_priors(model)
+
+    slopes = model.parameters["mu"].common_terms
+    assert slopes["x"].prior.args["sigma"] == 2.5
+    assert slopes["z"].prior.args["sigma"] == 1.25
+    assert prior.args["sigma"] == 1
+
+
 def test_intercept_scale_follows_interaction_columns(prior_model):
     """Interaction scales contribute to the intercept in design matrix column order."""
     data = pd.DataFrame({"y": np.arange(12), "a": list("AAABBBCCCBCC"), "b": list("xyzxyzxyzyyy")})
@@ -59,6 +73,7 @@ def test_intercept_scale_follows_interaction_columns(prior_model):
 def test_group_specific_slope_scales_like_common_slope(prior_model, sleepstudy):
     """Test group-specific slope scales match the corresponding common slope."""
     model = prior_model("Reaction ~ Days + (0 + Days | Subject)", sleepstudy)
+    original = model.parameters["mu"].group_specific_terms["Days|Subject"].prior
 
     scale_priors(model)
 
@@ -67,6 +82,7 @@ def test_group_specific_slope_scales_like_common_slope(prior_model, sleepstudy):
 
     # The group-specific hyperprior inherits the common slope scale.
     assert group_scale.args["sigma"] == pytest.approx(mu.common_terms["Days"].prior.args["sigma"])
+    assert original.args["sigma"].args["sigma"] == 1
 
 
 def test_multicolumn_logistic_prior_scales_each_column(prior_model):
