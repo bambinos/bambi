@@ -49,6 +49,10 @@
       subtitle: Learning gravity with Bayesian stats
       href: polynomial_regression.ipynb
       thumbnail: thumbnails/polynomial_regression.png
+    - title: Mediation analysis
+      subtitle: Direct, indirect, and total effects
+      href: mediation_analysis.ipynb
+      thumbnail: thumbnails/mediation_analysis.png
     - title: Shrinkage priors
       subtitle: The R2D2 prior with many predictors
       href: r2d2_prior.ipynb
