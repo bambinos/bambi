@@ -111,6 +111,41 @@ def test_replace_r2d2_with_joint_prior(group_data):
     assert {"R2", "phi", "x_scale", "d_scale"} <= graph.named_vars.keys()
 
 
+@pytest.mark.parametrize("update", [False, True])
+@pytest.mark.parametrize(
+    ("key", "prior", "selected", "columns"),
+    [
+        ("sensors", bmb.R2D2(), {"sensors"}, 2),
+        ("sensors", bmb.Prior("R2D2"), {"sensors"}, 2),
+        ("common", bmb.R2D2(), {"sensors", "d"}, 3),
+        ("group_specific", bmb.Prior("R2D2M2"), {"1|g", "x|g"}, 2),
+    ],
+)
+def test_block_prior_by_name(group_data, key, prior, selected, columns, update):
+    """A term name or selector gives the selected coefficients one shared allocation."""
+    data = group_data.assign(y=group_data.x**2)
+    formula = bmb.Formula("y ~ sensors + d + (x | g)", terms={"sensors": ["x", "z"]})
+    priors = {key: prior}
+    model = bmb.Model(formula, data, priors=None if update else priors)
+    if update:
+        model.set_priors(priors)
+
+    model.build()
+
+    graph = model.backend.model
+    assert graph["phi"].type.shape == (columns,)
+    for name in ("sensors", "d", "1|g", "x|g"):
+        assert (graph["phi"] in set(ancestors([graph[name]]))) == (name in selected)
+
+
+def test_duplicate_block_prior(group_data):
+    """An explicit block and its shorthand cannot silently overwrite each other."""
+    priors = {"x": bmb.R2D2(), bmb.Block("x"): bmb.R2D2()}
+
+    with pytest.raises(ValueError, match="Overlapping priors for 'x'"):
+        bmb.Model("z ~ x", group_data, priors=priors)
+
+
 def test_matrix_term_scales(group_data):
     """Each matrix column gets separate common and varying scales shared across groups."""
     data = group_data.assign(y=group_data.x**2)

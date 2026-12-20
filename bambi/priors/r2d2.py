@@ -8,7 +8,7 @@ from bambi.terms import CommonTerm, GroupSpecificTerm
 
 
 class R2D2:
-    """R2D2 prior for a `Block` of common terms in a Gaussian model.
+    """R2D2 prior for one or more common terms in a Gaussian model.
 
     A Beta prior describes the proportion of variance explained by the block. A Dirichlet
     prior allocates that variance among the coefficients.
@@ -61,11 +61,13 @@ class R2D2:
 
     Examples
     --------
-    These two specifications give the same prior on `R2` and the same allocation prior.
+    Use a term name to allocate variance across its columns or `"common"` to include all
+    common terms except the intercept. These two specifications give the same prior on
+    `R2` and the same allocation prior.
 
     >>> import bambi as bmb
-    >>> by_name = {bmb.Block("common"): bmb.Prior("R2D2", mean_r2=0.3, prec_r2=10, a=1)}
-    >>> by_class = {bmb.Block("common"): bmb.R2D2(alpha=3, beta=7, a=1)}
+    >>> by_name = {"common": bmb.Prior("R2D2", mean_r2=0.3, prec_r2=10, a=1)}
+    >>> by_class = {"common": bmb.R2D2(alpha=3, beta=7, a=1)}
 
     References
     ----------
@@ -200,7 +202,7 @@ class R2D2:
 
 
 class R2D2M2(R2D2):
-    """R2D2M2 prior for a `Block` of common and group-specific terms in a Gaussian model.
+    """R2D2M2 prior for common and group-specific terms in a Gaussian model.
 
     It extends the R2D2 prior to multilevel models. There is one proportion of explained
     variance `R2` for all the terms, and `phi` allocates it among the common coefficients, the

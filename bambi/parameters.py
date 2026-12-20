@@ -171,6 +171,7 @@ class Conditional(ABC):
                 "A conditional quantity must have an additive design or a nonlinear expression."
             )
 
+        priors = self._normalize_block_priors(priors)
         if self.design is not None and self.design.common:
             self.add_intercept(priors)
             self.add_common_terms(priors)
@@ -257,6 +258,28 @@ class Conditional(ABC):
                     raise ValueError("Use center=True for a smooth in a model with an intercept.")
                 self.terms[name] = term
 
+    @staticmethod
+    def _normalize_block_priors(priors):
+        normalized = {}
+        for key, prior in priors.items():
+            if isinstance(prior, Prior) and prior.dist is None and prior.name in BLOCK_PRIORS:
+                # Treat `Prior("R2D2")` like `R2D2()` unless the user supplied `dist`.
+                kwargs = prior.args.copy()
+                if prior.noncentered is not None:
+                    kwargs["noncentered"] = prior.noncentered
+                prior = BLOCK_PRIORS[prior.name](**kwargs)
+
+            if isinstance(key, str) and isinstance(prior, R2D2):
+                # The backend expects a Block, but the frontend accepts either string or Block.
+                # This only occurs when the prior can only be applied at the Block level,
+                # as is the case for R2D2.
+                block = Block(key)
+                if block in priors:
+                    raise ValueError(f"Overlapping priors for '{key}': {key} and {block}.")
+                key = block
+            normalized[key] = prior
+        return normalized
+
     def _update_blocks(self, priors):
         blocks = self.blocks.copy()
 
@@ -293,13 +316,6 @@ class Conditional(ABC):
             names = selection.names
             terms = {name: self.terms[name] for name in names}
             prior = priors[block]
-
-            if isinstance(prior, Prior) and prior.dist is None and prior.name in BLOCK_PRIORS:
-                # Treat `Prior("R2D2")` like `R2D2()` unless the user supplied `dist`.
-                kwargs = prior.args.copy()
-                if prior.noncentered is not None:
-                    kwargs["noncentered"] = prior.noncentered
-                prior = BLOCK_PRIORS[prior.name](**kwargs)
 
             if isinstance(prior, R2D2):
                 # The backend needs both existing model parameters and the block's hyperparameters.
@@ -405,6 +421,7 @@ class Conditional(ABC):
                 raise ValueError("'prior' must be instance of Prior or `None`.")
 
     def update_priors(self, priors):
+        priors = self._normalize_block_priors(priors)
         self._update_blocks(priors)
         blocked = self.blocked_terms
         common_terms = self.common_terms

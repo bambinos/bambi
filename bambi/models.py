@@ -88,7 +88,7 @@ class Model:  # pylint: disable=too-many-public-methods
     priors : dict, optional
         Optional specification of priors for one or more terms. A dictionary where the keys are
         the names of terms in the model, "common," "group_specific," or the name of a model
-        component, and the values are instances of class `Prior` or `dict`. An observational model
+        component, and values can be `Prior`, `R2D2`, `R2D2M2`, or `dict`. An observational model
         parameter (e.g. "sigma" when it is modeled with a formula) maps to a nested dictionary of
         the same form; a constant component name maps directly to a `Prior`, a number, or an
         array. If priors are unset, use automatic priors inspired by the R rstanarm library.
