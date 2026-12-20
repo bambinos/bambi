@@ -101,7 +101,8 @@ class MarginalParameter(Marginal):
 
     @property
     def default_prior(self):
-        return self.spec.family.default_priors.get(self.name)
+        # Resolving parameter references must leave the family's default prior unchanged.
+        return deepcopy(self.spec.family.default_priors.get(self.name))
 
 
 class MarginalCoefficient(Marginal):

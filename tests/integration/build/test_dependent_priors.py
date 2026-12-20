@@ -1,5 +1,7 @@
 """Construction of joint priors and shared parameters."""
 
+import warnings
+
 import numpy as np
 import pytest
 from pytensor.graph import ancestors
@@ -67,17 +69,33 @@ def test_auto_scaling_preserves_parameter_references(group_data):
 def test_reused_prior_binds_to_each_model(group_data):
     """Updating one model leaves the other model and the original prior unchanged."""
     prior = bmb.Prior("Normal", sigma=bmb.Param("sigma"))
-    first = bmb.Model("z ~ x", group_data, priors={"x": prior})
+    first = bmb.Model("z ~ x", group_data, priors={"x": prior}, auto_scale=False)
     second = bmb.Model("z ~ x", group_data, priors={"x": prior})
 
     first.set_alias({"sigma": "scale"})
+    sigma = first.parameters["sigma"]
     first.set_priors({"sigma": bmb.Prior("HalfNormal", sigma=2)})
 
+    assert first.parameters["sigma"] is sigma
     assert prior.args["sigma"] == bmb.Param("sigma")
     for model, label in [(first, "scale"), (second, "sigma")]:
         scale = model.parameters["mu"].terms["x"].prior.args["sigma"]
         assert scale is model.parameters["sigma"]
         assert scale.label == label
+
+
+def test_family_default_can_reference_hyperparameter(group_data):
+    """A reference in a family default binds to the model without changing the default."""
+    family = bmb.Family("custom", bmb.Likelihood("Normal"), "identity")
+    default = bmb.Prior("HalfNormal", sigma=bmb.Param("tau"))
+    family.set_default_priors({"sigma": default})
+    priors = {"tau": bmb.Prior("HalfNormal", sigma=1)}
+
+    model = bmb.Model("z ~ x", group_data, family=family, priors=priors)
+
+    assert model.parameter_graph.dependencies["sigma"] == ("tau",)
+    assert model.parameters["sigma"].prior.args["sigma"] is model.parameter_graph.nodes["tau"]
+    assert default.args["sigma"] == bmb.Param("tau")
 
 
 def test_nonlinear_coefficient_dependency(group_data):
@@ -93,26 +111,53 @@ def test_nonlinear_coefficient_dependency(group_data):
 
 
 @pytest.mark.parametrize(
-    ("name", "message"),
+    ("priors", "message"),
     [
-        ("missing", "Unknown parameter"),
-        ("x", "conflicts"),
-        ("mu", "mu.*marginal"),
+        ({"x": bmb.Prior("Normal", sigma=bmb.Param("missing"))}, "Unknown parameter"),
+        ({"x": bmb.Prior("Normal", sigma=bmb.Param("x"))}, "conflicts"),
+        ({"x": 1.5, "sigma": 2}, "must be instance of Prior"),
+        ({"x": bmb.Prior("Normal", sigma=2), "sigma": "invalid"}, "not a valid prior"),
     ],
 )
-def test_rejected_reference_update_preserves_graph(group_data, name, message):
-    """An invalid reference leaves the built model and its priors unchanged."""
+def test_rejected_prior_update_preserves_built_model(group_data, priors, message):
+    """Invalid prior values or references leave the built model and its priors unchanged."""
     model = bmb.Model("z ~ x", group_data)
     model.build()
     graph = model.parameter_graph
-    prior = model.parameters["mu"].terms["x"].prior
+    slope = model.parameters["mu"].terms["x"].prior
+    sigma = model.parameters["sigma"].prior
 
     with pytest.raises(ValueError, match=message):
-        model.set_priors({"x": bmb.Prior("Normal", sigma=bmb.Param(name))})
+        model.set_priors(priors)
 
     assert model.built
+    assert model.parameters["mu"].terms["x"].prior is slope
+    assert model.parameters["sigma"].prior is sigma
     assert model.parameter_graph is graph
-    assert model.parameters["mu"].terms["x"].prior is prior
+
+
+def test_failed_scaling_preserves_built_model(group_data):
+    """A failure scaling a varying slope leaves the earlier intercept scale unchanged."""
+    data = group_data.assign(constant=2.0)
+    prior = bmb.Prior("Normal", mu=0, sigma=bmb.Prior("HalfNormal", sigma=1))
+    model = bmb.Model("z ~ x + (0 + constant|g)", data, priors={"constant|g": prior})
+    model.build()
+    graph = model.parameter_graph
+    backend = model.backend.model
+    mu = model.parameters["mu"]
+    scale = float(mu.intercept_term.prior.args["sigma"])
+
+    with (
+        warnings.catch_warnings(action="error", category=RuntimeWarning),
+        pytest.raises(RuntimeWarning, match="std=0"),
+    ):
+        model.set_priors({"x": bmb.Prior("Normal", sigma=2), "constant|g": None})
+
+    assert model.built
+    assert model.backend.model is backend
+    assert model.parameter_graph is graph
+    assert mu.intercept_term.prior.args["sigma"] == scale
+    assert mu.terms["constant|g"].prior == prior
 
 
 def test_hyperparameter_cycle(group_data):
@@ -155,7 +200,7 @@ def test_updating_prior_removes_unused_hyperparameter(group_data, normal):
 
 
 def test_smooth_and_hsgp_parameters(group_data):
-    """A smooth and an HSGP can share a scale through direct and nested references."""
+    """A smooth and an HSGP keep their shared scale when its prior changes."""
     gp = "hsgp(x, m=4, c=1.5)"
     smooth = "cr(z, df=4)"
     scale = bmb.Param("tau")
@@ -170,6 +215,7 @@ def test_smooth_and_hsgp_parameters(group_data):
     data = group_data.assign(x2=group_data.x**2)
     model = bmb.Model(f"x2 ~ {gp} + {smooth}", data, priors=priors)
 
+    model.set_priors({"tau": bmb.Prior("HalfNormal", sigma=2)})
     model.build()
 
     graph = model.backend.model
@@ -306,12 +352,14 @@ def test_mixed_block_shares_scale(group_data, monkeypatch, sparse):
     block = bmb.Block("common", "group_specific", exclude="1|g")
     model = bmb.Model("z ~ x + (1 + x | g)", group_data, priors={block: shared_scale})
 
+    model.set_priors(group_specific=bmb.Prior("Normal", mu=0, sigma=bmb.Param("sigma")))
     model.build()
 
     graph = model.backend.model
     assert graph["sigma"] in ancestors([graph["tau"]])
     assert graph["tau"] in ancestors([graph["x"]])
     assert graph["tau"] in ancestors([graph["x|g"]])
+    assert graph["sigma"] in ancestors([graph["1|g"]])
     assert graph["tau"] not in ancestors([graph["1|g"]])
     assert graph["x"].ndim == 0
     assert graph["x|g"].ndim == 1
