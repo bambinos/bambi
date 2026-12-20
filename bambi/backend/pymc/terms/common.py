@@ -4,13 +4,14 @@ import pytensor.tensor as pt
 from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
-from bambi.backend.pymc.terms.coefs import align_prior_arg, build_coefficient_rv
+from bambi.backend.pymc.terms.coefs import align_prior_arg, build_coefficient_rv, build_distribution
 from bambi.backend.pymc.terms.intercept import build_centered_intercept
 from bambi.backend.pymc.utils import get_distribution_from_prior
 from bambi.backend.pymc.types import Coords
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.families.types import ParamSpec
 from bambi.parameters import Marginal
+from bambi.priors import Prior
 
 
 def flatten_data(data: pt.Variable, coords: Coords) -> pt.Variable:
@@ -43,8 +44,11 @@ def shape_prior_arg(
     return np.broadcast_to(align_prior_arg(value, shape), shape)
 
 
-def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.Variable:
+def build_coefficient(
+    term, term_coords: Coords, response_coords: Coords, model: pm.Model, offset=None
+) -> pt.Variable:
     """Build the prior for an intercept or a common coefficient outside a block."""
+    coords = term_coords | response_coords
     param_shape = tuple(len(coord) for coord in coords.values())
     dist = get_distribution_from_prior(term.prior)
     op = getattr(dist, "rv_op", None)
@@ -56,7 +60,18 @@ def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.
     scalar_params = isinstance(op, RandomVariable) and not any(op.ndims_params)
     kwargs = {}
     for name, value in term.prior.args.items():
-        if isinstance(value, Marginal):
+        if isinstance(value, Prior):
+            value = build_distribution(
+                prior=value,
+                label=f"{term.label}_{name}",
+                dims_factor=(),
+                dims_expr=tuple(term_coords),
+                dims_output=tuple(response_coords),
+                noncentered=False,
+                hyperprior_aliases=None,
+                model=model,
+            )
+        elif isinstance(value, Marginal):
             value = model[value.label]
         if scalar_params:
             value = shape_prior_arg(value, param_shape)
@@ -91,9 +106,9 @@ def build_common_term(
     # Register parameter
     response_coords = coords_for_coefficients(param_spec, model)
 
-    param_coords = coords | response_coords
     if coefficient is not None:
         # Restore the term's axes after slicing the block, e.g. (p_j, K) -> (C1, C2, K).
+        param_coords = coords | response_coords
         shape = tuple(len(coord) for coord in param_coords.values())
         coefficient = pm.Deterministic(
             param_name, coefficient.reshape(shape), dims=tuple(param_coords), model=model
@@ -102,7 +117,7 @@ def build_common_term(
         # R2D2 and R2D2M2 blocks build the coefficient before this step, leaving no term prior.
         coefficient = model[param_name]
     else:
-        coefficient = build_coefficient(term, param_coords, model)
+        coefficient = build_coefficient(term, coords, response_coords, model)
 
     data = flatten_data(model[data_name], coords)
     param = flatten_param(coefficient, coords, response_coords)

@@ -211,13 +211,6 @@ class Conditional(ABC):
         term = self.design.common.terms.get("Intercept")
         if term is not None and term.kind == "intercept":
             prior = priors.get("Intercept")
-            if isinstance(prior, Prior) and any(
-                isinstance(arg, Prior) for arg in prior.args.values()
-            ):
-                raise ValueError(
-                    f"Trying to set hyperprior on '{term.name}'. "
-                    "Can't set a hyperprior on common effects or the intercept."
-                )
             self.terms[term.name] = InterceptTerm(term, prior, self.prefix)
 
     def add_common_terms(self, priors):
@@ -229,13 +222,6 @@ class Conditional(ABC):
                 self.terms[name] = OffsetTerm(term, self.prefix)
             else:
                 prior = priors.get(name, priors.get("common"))
-                if isinstance(prior, Prior) and any(
-                    isinstance(arg, Prior) for arg in prior.args.values()
-                ):
-                    raise ValueError(
-                        f"Trying to set hyperprior on '{name}'. "
-                        "Can't set a hyperprior on common effects or the intercept."
-                    )
                 self.terms[name] = CommonTerm(term, prior, self.prefix)
 
     def add_group_specific_terms(self, priors):

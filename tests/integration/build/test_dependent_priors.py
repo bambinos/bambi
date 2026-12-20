@@ -46,6 +46,32 @@ def test_shared_parameter_dependencies(group_data, update):
         assert graph["scale"] in ancestors([graph[name]])
 
 
+def test_nested_coefficient_priors(group_data):
+    """Automatic scaling preserves separate hyperpriors for the intercept and slope."""
+    prior = bmb.Prior("Normal", sigma=bmb.Prior("HalfNormal", sigma=1), auto_scale=True)
+    model = bmb.Model("z ~ x", group_data, priors={"Intercept": prior, "x": prior})
+    model.set_alias({"x": "slope"})
+
+    model.build()
+
+    graph = model.backend.model
+    for name in ("Intercept", "slope"):
+        assert graph[f"{name}_sigma"] in ancestors([graph[name]])
+
+
+def test_nested_prior_dimensions(group_data):
+    """Slope hyperpriors retain predictor and response axes in that order."""
+    model = bmb.Model("c ~ d", group_data, family="categorical", center_predictors=False)
+    prior = bmb.Prior("Normal", sigma=bmb.Prior("HalfNormal", sigma=1))
+
+    model.set_priors({"Intercept": prior, "d": prior})
+    model.build()
+
+    dims = model.backend.model.named_vars_to_dims
+    assert dims["Intercept_sigma"] == ("c_dim_reduced",)
+    assert dims["d_sigma"] == ("d_dim_reduced", "c_dim_reduced")
+
+
 def test_auto_scaling_preserves_parameter_references(group_data):
     """Automatic scaling preserves references through a change to a hyperprior."""
     prior = bmb.Prior("Normal", sigma=bmb.Param("sigma"), auto_scale=True)
@@ -223,16 +249,18 @@ def test_smooth_and_hsgp_parameters(group_data):
         assert graph["tau"] in ancestors([graph[name]])
 
 
-def test_nested_group_scale_depends_on_residual_scale(group_data):
-    """The residual scale can parameterize the hyperprior of a group intercept."""
+def test_nested_scales_depend_on_residual_scale(group_data):
+    """Common and group-specific hyperpriors can both depend on the residual scale."""
     scale = bmb.Prior("HalfNormal", sigma=bmb.Param("sigma"))
-    priors = {"1|g": bmb.Prior("Normal", mu=0, sigma=scale)}
+    prior = bmb.Prior("Normal", mu=0, sigma=scale)
+    priors = {"x": prior, "1|g": prior}
     model = bmb.Model("z ~ x + (1|g)", group_data, priors=priors)
 
     model.build()
 
     graph = model.backend.model
-    assert graph["sigma"] in ancestors([graph["1|g_sigma"]])
+    for name in ("x_sigma", "1|g_sigma"):
+        assert graph["sigma"] in ancestors([graph[name]])
 
 
 @pytest.mark.parametrize("update", [False, True])

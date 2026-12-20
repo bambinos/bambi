@@ -224,8 +224,8 @@ def _build_common_and_intercept(
         common_contribution = pt.dot(data, params)
 
     if intercept_term:
-        coords = coords_for_coefficients(param_spec, model)
-        intercept = build_coefficient(intercept_term, coords, model, offset)
+        response_coords = coords_for_coefficients(param_spec, model)
+        intercept = build_coefficient(intercept_term, {}, response_coords, model, offset)
         # The RV is on the original scale, but the design uses centered columns.
         if offset is not None:
             intercept = intercept + offset
