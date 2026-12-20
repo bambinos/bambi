@@ -466,6 +466,19 @@ def test_weighted_encodes_vector_and_scalar_weights():
     np.testing.assert_array_equal(scalar, [[1.2, 2], [3.4, 2]])
 
 
+def test_weighted_accepts_column_vector():
+    """A single response column leaves the second column for the weights."""
+    result = weighted([[1.2], [3.4]], [0.5, 2])
+    np.testing.assert_array_equal(result, [[1.2, 0.5], [3.4, 2]])
+
+
+@pytest.mark.parametrize("x", [1.2, np.empty((2, 0)), [[1, 11], [2, 12]]])
+def test_weighted_rejects_invalid_response_shapes(x):
+    """Extra response columns would be read as weights by the backend."""
+    with pytest.raises(ValueError, match="one value per observation"):
+        weighted(x, [0.5, 2])
+
+
 @pytest.mark.parametrize("weights", [[1, -0.5], -0.5], ids=["vector", "scalar"])
 def test_weighted_rejects_negative_weights(weights):
     """Test negative scalar or observation-specific weights are rejected."""

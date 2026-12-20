@@ -709,7 +709,7 @@ def weighted(x, weights):
     Parameters
     ----------
     x : np.ndarray
-        The values of the truncated variable.
+        One response value per observation, with shape (n,) or (n, 1).
     weights : np.ndarray
         The weight of each value in `x`.
 
@@ -721,6 +721,9 @@ def weighted(x, weights):
     """
     x = np.asarray(x)
     weights = np.asarray(weights)
+
+    if x.ndim != 1 and not (x.ndim == 2 and x.shape[1] == 1):
+        raise ValueError("A weighted response must have one value per observation.")
 
     if np.any(weights < 0):
         raise ValueError("Weights must be positive.")
