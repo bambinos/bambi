@@ -40,6 +40,22 @@ def prior_model():
     return make_model
 
 
+def test_intercept_scale_follows_interaction_columns(prior_model):
+    """Interaction scales contribute to the intercept in design matrix column order."""
+    data = pd.DataFrame({"y": np.arange(12), "a": list("AAABBBCCCBCC"), "b": list("xyzxyzxyzyyy")})
+    model = prior_model("y ~ a * b", data)
+    mu = model.parameters["mu"]
+    columns = np.column_stack([term.data for term in mu.common_terms.values()])
+    response_scale = 2.5 * data["y"].std(ddof=0)
+    scales = response_scale / columns.std(axis=0)
+    expected = np.sqrt(response_scale**2 + np.sum((scales * columns.mean(axis=0)) ** 2))
+
+    scale_priors(model)
+
+    assert mu.common_terms["a:b"].prior.args["sigma"].shape == (2, 2)
+    assert mu.intercept_term.prior.args["sigma"] == pytest.approx(expected)
+
+
 def test_group_specific_slope_scales_like_common_slope(prior_model, sleepstudy):
     """Test group-specific slope scales match the corresponding common slope."""
     model = prior_model("Reaction ~ Days + (0 + Days | Subject)", sleepstudy)
