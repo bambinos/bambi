@@ -1,19 +1,21 @@
-import numpy as np
+import textwrap
 
 import formulae.terms
 
 from bambi.terms.base import BaseTerm, VALID_PRIORS
 from bambi.priors.prior import Prior
+from bambi.priors.selection import Param
 
 
 class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attributes
-    def __init__(self, term, prior, prefix=None):
+    def __init__(self, term, prior, prefix=None, noncentered=True):
         self._hyperprior_alias = {}
         self.term = term
         self.prior = prior
         self.data = term.data
         self.group_index = self.invert_dummies(self.grouper)
         self.prefix = prefix
+        self.noncentered = noncentered
 
     def invert_dummies(self, dummies):
         """Invert dummies
@@ -36,19 +38,6 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
         self._term = value
 
     @property
-    def coords(self):
-        # The group is _always_ added as a coordinate. Maybe there's a cleaner way
-        coords = {}
-        expr, factor = self.name.split("|")
-        coords[factor + "__factor_dim"] = self.groups
-
-        if self.categorical:
-            coords[expr + "__expr_dim"] = self.term.expr.levels
-        elif self.predictor.ndim == 2 and self.predictor.shape[1] > 1:
-            coords[expr + "__expr_dim"] = np.arange(self.predictor.shape[1])
-        return coords
-
-    @property
     def data(self):
         return self._data
 
@@ -67,6 +56,30 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
         return self.term.kind
 
     @property
+    def expr(self):
+        return self.term.expr
+
+    @property
+    def factor(self):
+        return self.term.factor
+
+    @property
+    def expr_name(self):
+        return self.expr.name
+
+    @property
+    def factor_name(self):
+        return self.factor.name
+
+    @property
+    def expr_kind(self):
+        return self.expr.kind
+
+    @property
+    def is_intercept(self):
+        return self.expr_kind == "intercept"
+
+    @property
     def shape(self):
         return self.data.shape
 
@@ -74,7 +87,7 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
     def categorical(self):
         # Determine if the expression is categorical
         if self.kind == "interaction":
-            return any(component.kind == "categoric" for component in self.term.expr.components)
+            return any(component.kind == "categoric" for component in self.expr.components)
         return self.kind == "categoric"
 
     @property
@@ -86,7 +99,7 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
         # This does not check which argument has hyperprior (must be dispersion?)
         assert isinstance(value, VALID_PRIORS), f"Prior must be one of {VALID_PRIORS}"
         if isinstance(value, Prior):
-            any_hyperprior = any(isinstance(x, Prior) for x in value.args.values())
+            any_hyperprior = any(isinstance(x, (Param, Prior)) for x in value.args.values())
             if not any_hyperprior:
                 raise ValueError("Prior for group-specific terms must have hyperpriors")
         self._prior = value
@@ -101,11 +114,11 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
 
     @property
     def predictor(self):
-        return self.term.expr.data
+        return self.expr.data
 
     @property
     def grouper(self):
-        return self.term.factor.data
+        return self.factor.data
 
     @property
     def hyperprior_alias(self):
@@ -117,6 +130,28 @@ class GroupSpecificTerm(BaseTerm):  # pylint: disable=too-many-instance-attribut
         assert all(isinstance(x, str) for x in values.values())
         self._hyperprior_alias.update(values)
 
+    def dist_repr(self, width=96) -> str:
+        label = f"{self.label} ~ "
+        return label + self._prior_repr(self.prior, width=width - len(label))
+
     def __str__(self):
-        args = [f"groups: {self.groups}"]
-        return self.make_str(args)
+        name = self.name
+        if self.alias:
+            name += f" (alias: {self.alias})"
+        args = [
+            f"name: {name}",
+            "prior: " + self._prior_repr(self.prior, width=96 - 4 - len("prior: ")),
+            f"shape: {self.shape}",
+            f"categorical: {self.categorical}",
+        ]
+        if self.categorical:
+            args.append(f"levels: {self.levels}")
+        args.append(f"groups: {self.groups}")
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"
+
+    def __repr__(self):
+        return (
+            f"{type(self).__name__}(term={self.term!r}, prior={self.prior!r}, "
+            f"prefix={self.prefix!r}, noncentered={self.noncentered!r})"
+        )

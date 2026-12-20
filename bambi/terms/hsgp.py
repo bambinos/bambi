@@ -1,13 +1,15 @@
 # pylint: disable=no-member
 from functools import partial
+import textwrap
 
 import numpy as np
 
 import formulae.terms
 
+from bambi.priors.selection import Param
 from bambi.terms.base import BaseTerm, VALID_PRIORS
 
-GP_VALID_PRIORS = tuple(value for value in VALID_PRIORS if value is not None)
+GP_VALID_PRIORS = tuple(value for value in VALID_PRIORS if value is not None) + (Param,)
 
 
 # pylint: disable = invalid-name
@@ -90,8 +92,7 @@ class HSGPTerm(BaseTerm):
     def shape(self):
         if self.by_levels is None:
             return self.term.data.shape
-        else:
-            return self.term.data[:, :-1].shape
+        return self.term.data[:, :-1].shape
 
     @property
     def data_centered(self):
@@ -159,14 +160,6 @@ class HSGPTerm(BaseTerm):
         return self.scale
 
     @property
-    def coords(self):
-        # This handles univariate and multivariate cases
-        coords = {f"{self.name}_weights_dim": np.arange(np.prod(self.m))}
-        if self.by_levels is not None:
-            coords[f"{self.name}_by"] = self.by_levels
-        return coords
-
-    @property
     def name(self):
         if self.prefix:
             return f"{self.prefix}_{self.term.name}"
@@ -179,6 +172,24 @@ class HSGPTerm(BaseTerm):
     @property
     def levels(self):
         return None
+
+    def dist_repr(self, width=96) -> str:
+        output_list = [
+            textwrap.fill(f"cov: {self.cov}", width=width - 4),
+            *[
+                f"{key} ~ " + self._prior_repr(value, width=width - 4 - len(f"{key} ~ "))
+                for key, value in self.prior.items()
+            ],
+        ]
+        output_list = [textwrap.indent(element, "    ") for element in output_list]
+        output_list.insert(0, textwrap.fill(self.name, width=width))
+        return "\n".join(output_list)
+
+    def __repr__(self):
+        return (
+            f"{type(self).__name__}(term={self.term!r}, "
+            f"prior={self.prior!r}, prefix={self.prefix!r})"
+        )
 
 
 def get_hsgp_attributes(term):
@@ -210,7 +221,7 @@ def get_hsgp_attributes(term):
         "groups_n",
         "maximum_distance",
     )
-    attrs_original = term.components[0].call.stateful_transform.__dict__
+    attrs_original = term.components[0].callee.__dict__
     attrs = {}
     for name in names:
         attrs[name] = attrs_original[name]

@@ -4,31 +4,33 @@ from importlib.metadata import version
 from pymc import math
 
 from bambi import interpret
-from bambi.backend import PyMCModel
 from bambi.config import config
 from bambi.data import clear_data_home, load_data
 from bambi.families import Family, Likelihood, Link
 from bambi.formula import Formula
 from bambi.models import Model
-from bambi.priors import Prior
+from bambi.priors import R2D2, R2D2M2, Block, Param, Prior
 from bambi.warnings import PlottingFutureWarning
 
 __version__ = version("bambi")
 
 __all__ = [
-    "Model",
-    "Prior",
-    "PlottingFutureWarning",
+    "Block",
     "Family",
+    "Formula",
     "Likelihood",
     "Link",
-    "PyMCModel",
-    "Formula",
+    "Model",
+    "Param",
+    "PlottingFutureWarning",
+    "Prior",
+    "R2D2",
+    "R2D2M2",
     "clear_data_home",
     "config",
+    "interpret",
     "load_data",
     "math",
-    "interpret",
 ]
 
 _log = logging.getLogger("bambi")

@@ -1,22 +1,20 @@
-# pylint: disable = too-many-nested-blocks
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, NamedTuple
 
+import arviz as az
 import numpy as np
+import pandas as pd
 import xarray as xr
-from formulae.terms.call import Call
-from formulae.terms.call_resolver import LazyVariable
-from pandas import DataFrame, Series
-from pandas.core.groupby import DataFrameGroupBy, SeriesGroupBy
+from pandas import DataFrame
+from xarray import DataArray
 
 from bambi.models import Model
-from bambi.utils import get_aliased_name
 
 
 class TargetInfo(NamedTuple):
     """Information regarding which type of prediction is required based on a `target`.
 
-    `interpret` allows users to plot target quantities such as posterior parameters,
-    and or the posterior predictive.
+    `interpret` allows users to plot target quantities such as posterior parameters
+    or posterior predictive samples.
 
     Parameters
     ----------
@@ -25,15 +23,16 @@ class TargetInfo(NamedTuple):
     var_name : str
         Variable name to extract from idata[group]
     group : str
-        `posterior` or `posterior_predictive`
-    predict_kind : str
+        `predictions` or `moments`
+    predict_kind : str or None
         `response_params` or `response` — passed to model.predict()
+        `None` for the conditional mean or variance of the response.
     """
 
     response_name: str
     var_name: str
     group: str
-    predict_kind: str
+    predict_kind: str | None
 
 
 def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataTree:
@@ -43,7 +42,7 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
     Parameters
     ----------
     preds_idata : DataTree
-        The DataTree object containing posterior samples.
+        The DataTree object containing prior or posterior samples.
     preds_data : DataFrame
         The DataFrame to use as the new observed_data group.
 
@@ -55,7 +54,7 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
     Raises
     ------
     ValueError
-        If the DataTree object does not contain an 'observed_data' group.
+        If the DataTree object does not contain a 'data', 'observed_data', or 'prior' group.
     NotImplementedError
         If the DataTree object has more than one coordinate.
     """
@@ -72,7 +71,11 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
         # Delete the pandas-based observed_data group and add the preds xr.Dataset
         del new_grid_idata["observed_data"]
         new_grid_idata["observed_data"] = xr_df
-        new_grid_idata["data"] = new_grid_idata["observed_data"].ds
+        new_grid_idata["data"] = new_grid_idata["observed_data"].dataset
+    elif "prior" in new_grid_idata.children:
+        # A prior-only DataTree has no observed response to supply the observation dimension.
+        new_grid_idata["data"] = xr_df.rename({"index": "__obs__"})
+        return new_grid_idata
     else:
         raise ValueError("DataTree object does not contain a 'data' or 'observed_data' group.")
 
@@ -81,163 +84,171 @@ def create_datatree(preds_idata: xr.DataTree, preds_data: DataFrame) -> xr.DataT
     coordinate_name = coordinate_name[0]
 
     # Rename index to match coordinate name in other DataTree groups.
-    data_group = new_grid_idata["data"].ds
+    data_group = new_grid_idata["data"].dataset
     if "index" in data_group.dims and coordinate_name != "index":
         new_grid_idata["data"] = data_group.rename({"index": coordinate_name})
         if "observed_data" in new_grid_idata.children:
-            new_grid_idata["observed_data"] = new_grid_idata["data"].ds
+            new_grid_idata["observed_data"] = new_grid_idata["data"].dataset
 
     return new_grid_idata
 
 
 def resolve_target(model: Model, target: str) -> TargetInfo:
     """Resolve the target parameter into the arguments required to pass to the predict
-    method of a Bambi model.
+    or moments method of a Bambi model.
 
     Parameters
     ----------
     model : Model
         The fitted Bambi model.
     target : str
-        Which quantity to extract. `"mean"` for the posterior of the parent
-        parameter (e.g. `"mu"`). Pass the response variable name (e.g. `"mpg"`) for
-        posterior predictive samples. Pass a distributional component name (e.g.
-        `"sigma"`) for the posterior of that component.
+        Which quantity to extract. `"mean"` or `"variance"` for the conditional mean
+        or variance of the response. Pass the response variable name (e.g. `"mpg"`) for
+        predictive samples. Pass a distributional component name (e.g. `"sigma"`) for
+        draws of that component.
 
     Returns
     -------
     TargetInfo
         A named tuple with `response_name`, `var_name`, `group`, and `predict_kind`.
     """
-    response_name = get_aliased_name(model.response_term)
+    response_name = model.response_term.label
     match target:
-        case "mean":
+        case "mean" | "variance":
+            return TargetInfo(response_name, target, "moments", None)
+        case t if t == response_name:
+            return TargetInfo(response_name, response_name, "predictions", "response")
+        case _:
+            parameter = model.parameters[target]
             return TargetInfo(
-                response_name,
-                model.family.likelihood.parent,
-                "posterior",
+                parameter.label if parameter.alias else response_name,
+                parameter.label,
+                "predictions",
                 "response_params",
             )
-        case t if t == response_name:
-            return TargetInfo(response_name, response_name, "posterior_predictive", "response")
-        case _:
-            component = model.parameters[target]
-            if component.alias:
-                alias = get_aliased_name(component)
-                return TargetInfo(alias, alias, "posterior", "response_params")
-            else:
-                return TargetInfo(response_name, target, "posterior", "response_params")
 
 
-def aggregate(
-    data: DataFrame,
-    by: Optional[str | list[str]],
-    agg_fn: Callable[
-        [DataFrame | Series | DataFrameGroupBy | SeriesGroupBy], DataFrame
-    ] = lambda df: df.mean(),
-    preserve: Optional[list[str]] = None,
-) -> DataFrame:
-    """Group data by variable(s) and apply an aggregation function.
+def _compute_bounds(x: DataArray, prob: float, use_hdi: bool) -> DataFrame:
+    """Compute lower/upper bounds for a single probability level.
 
     Parameters
     ----------
-    data : DataFrame
-        The DataFrame to aggregate.
-    by : str or list[str] or None
-        Column name(s) to group by. If None, returns data unchanged.
-    agg_fn : Callable[[DataFrame | Series | DataFrameGroupBy | SeriesGroupBy], DataFrame],
-    optional
-        Aggregation function to apply to each group. Default is mean.
-    preserve : list[str] or None
-        Column names that must survive aggregation by being included as groupby keys.
+    x : DataArray
+        The xarray DataArray containing posterior samples.
+    prob : float
+        Probability for the credible interval.
+    use_hdi : bool
+        Whether to use highest density interval.
 
     Returns
     -------
     DataFrame
-        The aggregated DataFrame with summary statistics.
+        A DataFrame with lower and upper bound columns.
     """
-    keywords = ["estimate", "lower", "upper"]
-    # Lower and upper columns can have different names
-    # For example, lower_0.03% or lower_0.05%
-    selector_cols = [col for col in data.columns if any(keyword in col for keyword in keywords)]
-    preserve = preserve or []
+    lower_bound = round((1 - prob) / 2, 4)
+    upper_bound = 1 - lower_bound
 
-    match by:
-        case None:
-            return data
-        case "all":
-            if preserve:
-                return agg_fn(data.groupby(preserve, observed=True)[selector_cols]).reset_index()
-            return agg_fn(data[selector_cols]).to_frame().transpose()
-        case _:
-            by = [by] if isinstance(by, str) else list(by)
-            all_groups = list(dict.fromkeys(preserve + by))
-            return agg_fn(data.groupby(by=all_groups, observed=True)[selector_cols]).reset_index()
+    if use_hdi:
+        hdi = az.hdi(x, prob=prob)
+        bounds = (
+            hdi.to_series()
+            .unstack(level="ci_bound")
+            .rename(
+                columns={
+                    "lower": f"lower_{lower_bound * 100}%",
+                    "upper": f"upper_{upper_bound * 100}%",
+                }
+            )
+        )
+    else:
+        bounds = (
+            x.quantile(q=(lower_bound, upper_bound), dim=("chain", "draw"))
+            .to_series()
+            .unstack(level="quantile")
+            .rename(
+                columns={
+                    lower_bound: f"lower_{lower_bound * 100}%",
+                    upper_bound: f"upper_{upper_bound * 100}%",
+                }
+            )
+        )
+
+    return bounds
 
 
-def get_model_terms(model: Model) -> dict:
-    """Loop through the distributional components of a Bambi model and return terms.
+def get_summary_stats(
+    x: DataArray, prob: float | list[float] | None, use_hdi: bool = True
+) -> DataFrame:
+    """Compute summary statistics (mean and uncertainty intervals) of an array.
 
     Parameters
     ----------
-    model : Model
-        The fitted Bambi model.
+    x : DataArray
+        The xarray DataArray containing posterior samples with 'chain' and 'draw' dimensions.
+    prob : float or list[float] or None
+        Probability or list of probabilities for credible intervals (each between 0 and 1).
+        When a list is provided, multiple pairs of lower/upper columns are returned,
+        sorted by interval width (widest first). Pass None to return point estimates only.
+    use_hdi : bool
+        Whether to compute highest density or equal-tailed intervals. Default is True.
 
     Returns
     -------
-    dict
-        A dictionary containing all terms from the model's distributional components.
+    DataFrame
+        A DataFrame containing summary statistics with columns:
+        - 'estimate': posterior mean
+        - 'lower_X%' / 'upper_Y%': bounds for each probability level
     """
-    terms = {}
-    for component in model.conditional_parameters.values():
-        if component.design.common:
-            terms.update(component.design.common.terms)
+    if prob is None:
+        prob = []
+    elif isinstance(prob, (int, float)):
+        prob = [prob]
 
-        if component.design.group:
-            terms.update(component.design.group.terms)
+    # Sort descending so widest interval columns come first
+    prob = sorted(prob, reverse=True)
 
-    return terms
+    mean = x.mean(dim=("chain", "draw")).to_series().rename("estimate").to_frame()
+
+    bounds_list = [_compute_bounds(x, p, use_hdi) for p in prob]
+    if bounds_list:
+        mean = mean.join(pd.concat(bounds_list, axis=1))
+
+    stats = mean.reset_index().drop("__obs__", axis=1)
+
+    return stats
 
 
-def get_model_covariates(model: Model) -> np.ndarray:
-    """Return covariates specified in the model.
+def summarize_draws(
+    draws: DataArray,
+    data: DataFrame,
+    prob: list[float],
+    use_hdi: bool,
+    average_by: str | list[str] | None = None,
+) -> tuple[DataFrame, DataArray]:
+    """Return the summary and the draws underlying each row.
 
-    Parameters
-    ----------
-    model : Model
-        The fitted Bambi model.
-
-    Returns
-    -------
-    np.ndarray
-        An array of unique covariate names present in the model.
+    Each observation contributes one row per response level. Grouped predictions
+    and slopes list all groups within each response level.
     """
-    terms = get_model_terms(model)
-    covariates = []
-    for term in terms.values():
-        if hasattr(term, "components"):
-            for component in term.components:
-                # If the component is a function call, look for relevant argument names
-                if isinstance(component, Call):
-                    # Add variable names passed as unnamed arguments
-                    covariates.extend(
-                        arg.name for arg in component.call.args if isinstance(arg, LazyVariable)
-                    )
-                    # Add variable names passed as named arguments
-                    covariates.extend(
-                        kwarg_value.name
-                        for kwarg_value in component.call.kwargs.values()
-                        if isinstance(kwarg_value, LazyVariable)
-                    )
-                else:
-                    covariates.append(component.name)
-        elif hasattr(term, "factor"):
-            covariates.extend(list(term.var_names))
+    draws = draws.transpose("chain", "draw", "__obs__", ...)
+    response_dims = list(draws.dims[3:])
+    if average_by is not None and response_dims:
+        # Put groups last so they stay together within each response level when stacked.
+        draws = draws.sortby(response_dims).transpose("chain", "draw", ..., "__obs__")
 
-    # Don't include non-covariate names (#797)
-    covariates = [name for name in covariates if name in model.data]
+    # Use row positions because the original data may have repeated index labels.
+    draws = draws.assign_coords(__obs__=np.arange(len(data)))
+    estimates = draws.stack(row=draws.dims[2:], create_index=False)
+    # The stacked observation coordinates identify the profile for each summary row.
+    profiles = data.iloc[estimates["__obs__"].values].reset_index(drop=True)
 
-    return np.unique(covariates)
+    stats = get_summary_stats(draws, prob, use_hdi)
+    if average_by is not None and response_dims:
+        # Keep response labels ahead of group columns in the summary.
+        profiles = pd.concat([stats[response_dims], profiles], axis=1)
+        stats = stats.drop(columns=response_dims)
+
+    return profiles.join(stats), estimates.reset_coords(drop=True)
 
 
 def identity(x: Any) -> Any:

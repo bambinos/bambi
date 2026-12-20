@@ -1,16 +1,21 @@
-from collections import namedtuple
+from copy import copy
+from typing import NamedTuple
+import textwrap
 
-from bambi.utils import multilinify, indentify
 
+class DistSettings(NamedTuple):
+    params: tuple[str, ...]
+    parent: str
 
-DistSettings = namedtuple("DistSettings", ["params", "parent"])
 
 DISTRIBUTIONS = {
+    "AdjacentCategory": DistSettings(params=("p", "threshold"), parent="p"),
     "Bernoulli": DistSettings(params=("p",), parent="p"),
     "Beta": DistSettings(params=("mu", "kappa"), parent="mu"),
     "BetaBinomial": DistSettings(params=("mu", "kappa"), parent="mu"),
     "Binomial": DistSettings(params=("p",), parent="p"),
     "Categorical": DistSettings(params=("p",), parent="p"),
+    "ContinuationRatio": DistSettings(params=("p", "threshold"), parent="p"),
     "Cumulative": DistSettings(params=("p", "threshold"), parent="p"),
     "DirichletMultinomial": DistSettings(params=("a",), parent="a"),
     "Gamma": DistSettings(params=("mu", "alpha"), parent="mu"),
@@ -18,6 +23,7 @@ DISTRIBUTIONS = {
     "Normal": DistSettings(params=("mu", "sigma"), parent="mu"),
     "NegativeBinomial": DistSettings(params=("mu", "alpha"), parent="mu"),
     "Laplace": DistSettings(params=("mu", "b"), parent="mu"),
+    "OrderedStereotype": DistSettings(params=("p", "alpha", "delta"), parent="p"),
     "Poisson": DistSettings(params=("mu",), parent="mu"),
     "StudentT": DistSettings(params=("mu", "sigma", "nu"), parent="mu"),
     "VonMises": DistSettings(params=("mu", "kappa"), parent="mu"),
@@ -69,7 +75,7 @@ class Likelihood:
             elif set(value) != set(self.DISTRIBUTIONS[self.name].params):
                 raise ValueError(f"'{value}' does not match the parameters of '{self.name}'")
         # Otherwise, no check is done. At your own risk!
-        self._params = value
+        self._params = copy(value)
 
     @property
     def parent(self):
@@ -97,7 +103,11 @@ class Likelihood:
             ("dist", self.dist),
         ]
         args = [f"{arg[0]}: {arg[1]}" for arg in args]
-        return f"{self.__class__.__name__}({indentify(multilinify(args))}\n)"
+        body = textwrap.indent(",\n".join(args), "    ")
+        return f"{type(self).__name__}(\n{body}\n)"
 
     def __repr__(self):
-        return self.__str__()
+        args = [repr(self.name), f"params={self.params!r}", f"parent={self.parent!r}"]
+        if self.dist is not None:
+            args.append(f"dist={getattr(self.dist, '__name__', repr(self.dist))}")
+        return f"{type(self).__name__}({', '.join(args)})"

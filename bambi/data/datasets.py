@@ -5,13 +5,19 @@ import itertools
 import os
 import pathlib
 import shutil
-from collections import namedtuple
+from typing import NamedTuple
 from urllib.request import urlretrieve
 
 import pandas as pd
 
 
-FileMetadata = namedtuple("FileMetadata", ["filename", "url", "checksum", "description"])
+class FileMetadata(NamedTuple):
+    filename: str
+    url: str
+    checksum: str
+    description: str
+
+
 DATASETS = {
     "my_data": FileMetadata(
         filename="my_data.csv",
@@ -73,6 +79,58 @@ distributed under Open Data terms by the Baseball Data Bank.
         description="""
 Historical Series of Phenological data for Cherry Tree Flowering at Kyoto City. Extracted from
 the `rethinking` library in R.
+""",
+    ),
+    "golf": FileMetadata(
+        filename="golf.csv",
+        url="https://ndownloader.figshare.com/files/70130514",
+        checksum="d2c4f1d6e7be12434ca73d3df2fbf707fee5a4d0148abf4ff18f6301db0bf11f",
+        description="""
+Golf putting outcomes at distances from 2 to 20 feet, originally reported by Berry (1996)
+and used by Gelman and Nolan (2002).
+
+- distance: Distance from the hole in feet
+- attempts: Number of putting attempts
+- successes: Number of successful putts
+""",
+    ),
+    "golf_extended": FileMetadata(
+        filename="golf_extended.csv",
+        url="https://ndownloader.figshare.com/files/70130511",
+        checksum="ce37ec7b3c6b263f9244f525538a07c473b7f75cf7ef66062f3f24a826b73878",
+        description="""
+Golf putting outcomes from 2016 to 2018, shared by Mark Broadie with Andrew Gelman.
+
+- distance: Distance from the hole in feet
+- attempts: Number of putting attempts
+- successes: Number of successful putts
+""",
+    ),
+    "oranges": FileMetadata(
+        filename="orange.csv",
+        url="https://ndownloader.figshare.com/files/70130043",
+        checksum="e613dc4636ebc1fbbea037742d43bd6f1b9e8e845f2d8e7b51cc7aff5f8abb5d",
+        description="""
+Growth measurements for five orange trees, each measured on seven occasions, for a total of
+35 observations. Based on the Orange dataset distributed with R.
+
+- tree: Tree identifier
+- age: Age in days since December 31, 1968
+- circumference: Trunk circumference in millimeters
+""",
+    ),
+    "puromycin": FileMetadata(
+        filename="puromycin.csv",
+        url="https://ndownloader.figshare.com/files/70130919",
+        checksum="e8ddae454f2f73b5d011209d6b2d878197713d7bbd81d93fee41815dfdac8786",
+        description="""
+Enzymatic reaction velocity at different substrate concentrations for enzymes treated and
+untreated with puromycin. Contains 23 observations, based on the Puromycin dataset distributed
+with R.
+
+- concentration: Substrate concentration in ppm
+- rate: Instantaneous reaction rate in counts/min/min
+- state: Whether the enzyme was treated with puromycin (treated or untreated)
 """,
     ),
     "sleepstudy": FileMetadata(

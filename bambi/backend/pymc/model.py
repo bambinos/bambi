@@ -1,0 +1,921 @@
+import logging
+import traceback
+import warnings
+from contextlib import contextmanager
+from copy import deepcopy
+from importlib.metadata import version
+
+import numpy as np
+import pandas as pd
+import pymc as pm
+import pytensor.tensor as pt
+import xarray as xr
+from arviz_stats import thin
+from pymc.backends.arviz import apply_function_over_dataset, coords_and_dims_for_inferencedata
+from pymc.distributions.continuous import FlatRV, HalfFlatRV
+from pymc.exceptions import ShapeWarning
+from pymc.model_graph import ModelGraph, make_graph
+from pymc.model.fgraph import fgraph_from_model, model_from_fgraph
+from pymc.model.transform.conditioning import remove_value_transforms
+from xarray import DataTree
+
+from bambi.backend.pymc.coords import coords_from_response
+from bambi.backend.pymc.nonlinear import build_new_nonlinear_data
+from bambi.backend.pymc.parameters import (
+    build_conditional_parameter,
+    build_marginal_parameter,
+    remove_group_specific_contributions,
+)
+from bambi.backend.pymc.parameters.conditional import (
+    ConditionalInfo,
+    DenseGroupSpecificFactorPlan,
+    GroupSpecificGraphState,
+    add_new_dense_group_specific_contributions,
+    add_new_sparse_group_specific_contributions,
+    build_new_dense_conditional_parameter_data,
+    build_new_sparse_conditional_parameter_data,
+    make_conditional_info,
+)
+from bambi.backend.pymc.terms import build_potentials, build_response_term
+from bambi.backend.pymc.terms.response import (
+    build_new_response_data,
+    build_response_prediction_variables,
+    build_response_interventions,
+    get_response_prediction_names,
+    replace_response_variables,
+)
+from bambi.config import config as bmb_config
+from bambi.parameters import Conditional, Marginal
+from bambi.utils import as_dataset, prepare_new_data
+
+_logger = logging.getLogger("bambi")
+
+
+__version__ = version("bambi")
+
+
+_SUPPORTED_METHODS = {"pymc", "numpyro", "blackjax", "nutpie", "vi", "laplace"}
+
+
+# CSR buffers share mutable dimensions and are always updated together by Bambi.
+warnings.filterwarnings(
+    "ignore",
+    message=r".*Remember to update that variable with the correct shape to avoid shape issues.*",
+    category=ShapeWarning,
+)
+
+
+@contextmanager
+def _suppress_logging():
+    """Temporarily silence logs emitted by non-sampling operations."""
+    logger = logging.getLogger("pymc")
+    level = logger.level
+    logger.setLevel(logging.CRITICAL + 1)
+    try:
+        yield
+    finally:
+        logger.setLevel(level)
+
+
+class PyMCModel:
+    def __init__(self, model):
+        """_summary_
+
+        Parameters
+        ----------
+        model : bmb.Model
+            The bambi model specification.
+        """
+        self.model = None
+        self.spec = model
+        self.fit = False
+        self.vi_approx = None
+        self._conditional_info: dict[str, ConditionalInfo] = {}
+        self._group_specific_state: GroupSpecificGraphState = GroupSpecificGraphState()
+
+    @property
+    def _intermediate_nonlinear_parameter_names(self) -> tuple[str, ...]:
+        """Return nonlinear quantities that should not be sampled directly."""
+        return tuple(
+            quantity.label
+            for quantity in self.spec.parameter_graph.nonlinear_coefficients.values()
+            if isinstance(quantity, Conditional)
+        )
+
+    def build(self) -> None:
+        coords = coords_from_response(
+            self.spec.response_term, self.spec.family, self.spec.parameters
+        )
+        model = pm.Model(
+            coords=coords["response_coords_data"]
+            | coords["response_coords"]
+            | coords["response_coords_reduced"]
+            | coords["response_coords_cutpoints"]
+            | coords["response_coords_cutpoints_reduced"]
+        )
+        model.__bambi_attrs__ = {
+            "offset_terms": [],
+            "response_ndim": self.spec.family.RESPONSE_NDIM,
+            "response_coords_data": coords["response_coords_data"],
+            "response_coords": coords["response_coords"],
+            "response_coords_reduced": coords["response_coords_reduced"],
+            "response_coords_cutpoints": coords["response_coords_cutpoints"],
+            "response_coords_cutpoints_reduced": coords["response_coords_cutpoints_reduced"],
+        }
+
+        parameter_values = {}
+        self._conditional_info = {}
+        self._group_specific_state = GroupSpecificGraphState()
+        quantities = self.spec.parameter_graph.nodes
+        order = self.spec.parameter_graph.order
+        for name in order:
+            quantity = quantities[name]
+            if isinstance(quantity, Marginal):
+                value = build_marginal_parameter(quantity, self.spec.family, model)
+            else:
+                parameter_info = make_conditional_info(quantity)
+                if quantity.design is not None:
+                    self._conditional_info[name] = parameter_info
+                value = build_conditional_parameter(
+                    parameter_info,
+                    self.spec.family,
+                    self._group_specific_state,
+                    model,
+                    parameter_values,
+                    self.spec.data,
+                )
+            parameter_values[name] = value
+
+        build_response_term(
+            term=self.spec.response_term,
+            parameters={name: parameter_values[name] for name in self.spec.parameters},
+            family=self.spec.family,
+            model=model,
+        )
+
+        build_potentials(self.spec.potentials, model)
+
+        self.model = model
+
+    def run(
+        self,
+        draws=1000,
+        tune=1000,
+        chains=None,
+        cores=None,
+        discard_tuned_samples=True,
+        omit_offsets=True,
+        include_response_params=False,
+        inference_method=None,
+        init="auto",
+        n_init=50000,
+        random_seed=None,
+        nuts=None,
+        **kwargs,
+    ):
+        """Run PyMC sampler."""
+        if inference_method is not None:
+            inference_method = inference_method.lower()
+
+            if inference_method not in _SUPPORTED_METHODS:
+                # Use sorted() for a predictable, user-friendly error message
+                supported = ", ".join(sorted(_SUPPORTED_METHODS))
+                raise ValueError(
+                    f"'{inference_method}' is not a supported inference method. "
+                    f"Must be one of: {supported}"
+                )
+
+        # Ensure the appropriate dependencies are installed for the selected inference method
+        self._check_dependencies(inference_method)
+
+        # NOTE: Methods return different types of objects (idata, approximation, and dictionary)
+        if inference_method == "vi":
+            result = self._run_vi(omit_offsets=omit_offsets, random_seed=random_seed, **kwargs)
+        elif inference_method == "laplace":
+            result = self._run_laplace(
+                draws=draws,
+                omit_offsets=omit_offsets,
+                include_response_params=include_response_params,
+            )
+        else:
+            result = self._run_mcmc(
+                draws=draws,
+                tune=tune,
+                chains=chains,
+                cores=cores,
+                discard_tuned_samples=discard_tuned_samples,
+                omit_offsets=omit_offsets,
+                include_response_params=include_response_params,
+                init=init,
+                n_init=n_init,
+                random_seed=random_seed,
+                nuts=nuts,
+                sampler_backend=inference_method,
+                **kwargs,
+            )
+
+        self.fit = True
+        return result
+
+    def prior_predictive(
+        self,
+        draws=500,
+        var_names=None,
+        omit_offsets=True,
+        omit_group_specific=False,
+        prior_only=False,
+        random_seed=None,
+    ):
+        model = self._sampling_model(omit_offsets)
+        if prior_only:
+            unobserved_rvs_names = []
+            flat_rvs = []
+            intermediate_nonlinear_parameter_names = self._intermediate_nonlinear_parameter_names
+            likelihood_parameter_names = {
+                parameter.label for parameter in self.spec.parameters.values()
+            }
+            for unobserved in model.unobserved_RVs:
+                if isinstance(unobserved.owner.op, (FlatRV, HalfFlatRV)):
+                    flat_rvs.append(unobserved.name)
+                else:
+                    is_likelihood_param = unobserved.name in likelihood_parameter_names
+                    is_deterministic = unobserved in model.deterministics
+                    if is_deterministic and (
+                        is_likelihood_param
+                        or unobserved.name in intermediate_nonlinear_parameter_names
+                    ):
+                        continue
+                    unobserved_rvs_names.append(unobserved.name)
+
+            if var_names is None:
+                var_names = pm.util.get_default_varnames(
+                    unobserved_rvs_names, include_transformed=False
+                )
+            else:
+                flat_rvs = [name for name in flat_rvs if name in var_names]
+                var_names = [name for name in var_names if name not in flat_rvs]
+
+            if flat_rvs:
+                _logger.info(
+                    "Variables %s have flat priors, and hence they are not included.",
+                    ", ".join(flat_rvs),
+                )
+        elif var_names is None:
+            variables = model.unobserved_RVs + model.observed_RVs
+            var_names = pm.util.get_default_varnames(
+                [variable.name for variable in variables], include_transformed=False
+            )
+
+        if omit_offsets:
+            offset_names = {
+                f"{label}_offset" for label in self.model.__bambi_attrs__["offset_terms"]
+            }
+            var_names = [name for name in var_names if name not in offset_names]
+
+        if omit_group_specific:
+            group_specific_var_names = [
+                term_info.term.label
+                for parameter_info in self._conditional_info.values()
+                for term_info in parameter_info.group_specific_terms
+            ]
+            var_names = [name for name in var_names if name not in group_specific_var_names]
+
+        if prior_only and not var_names:
+            return None
+
+        with _suppress_logging():
+            idata = pm.sample_prior_predictive(
+                draws=draws,
+                var_names=var_names,
+                model=model,
+                random_seed=random_seed,
+            )
+
+        for group in idata.children:
+            getattr(idata, group).attrs["modeling_interface"] = "bambi"
+            getattr(idata, group).attrs["modeling_interface_version"] = __version__
+
+        return idata
+
+    def _sampling_model(self, omit_offsets: bool) -> pm.Model:
+        """Clone the model only when sampling needs offset deterministics."""
+        offset_terms = self.model.__bambi_attrs__["offset_terms"]
+        if omit_offsets or not offset_terms:
+            return self.model
+
+        with pm.model.fgraph.clone_model(self.model) as model:
+            for label in offset_terms:
+                coefficient = model[label]
+                transform = model.rvs_to_transforms[coefficient]
+                offset = transform.forward(coefficient, *coefficient.owner.inputs)
+                dims = model.named_vars_to_dims.get(label)
+                pm.Deterministic(f"{label}_offset", offset, dims=dims)
+        return model
+
+    def graph(self, formatting="plain"):
+        # Display the prior at the predictor means, keeping any hyperparameter edges.
+        hidden = set()
+        for info in self._conditional_info.values():
+            if info.parameter.center_predictors:
+                label = info.parameter.intercept_term.label
+                for term in info.common_terms:
+                    # PyMC escapes colons in Graphviz node names.
+                    hidden.add((label.replace(":", "&"), term.term.label.replace(":", "&")))
+
+        if not hidden:
+            return pm.model_to_graphviz(model=self.model, formatting=formatting)
+
+        graph = ModelGraph(self.model)
+        edges = [edge for edge in graph.edges() if edge not in hidden]
+        return make_graph(self.model.name, graph.get_plates(), edges, formatting=formatting)
+
+    def predict(
+        self,
+        idata,
+        data=None,
+        include_group_specific=True,
+        random_seed=None,
+        kind="response",
+        inplace=True,
+        progressbar=False,
+        draws=None,
+        thin_factor=None,
+    ):
+        if not inplace:
+            idata = deepcopy(idata)
+
+        if draws is not None or thin_factor is not None:
+            n_available = idata["posterior"].sizes["draw"]
+            if draws is not None:
+                # Evenly spaced positions, so exactly 'draws' different draws are kept.
+                positions = (np.arange(int(draws)) * n_available) // int(draws)
+            # All the groups with a 'draw' dimension are reduced, so they remain consistent.
+            for group in list(idata.children):
+                if "draw" not in idata[group].dims:
+                    continue
+                if draws is not None:
+                    idata[group] = idata[group].dataset.isel(draw=positions)
+                else:
+                    idata[group] = thin(idata[group].dataset, factor=int(thin_factor))
+
+        output_groups = ()
+        if data is not None:
+            output_groups = ("predictions", "predictions_constant_data")
+        elif kind in ("response", "response_conditional", "time_and_cause"):
+            output_groups = ("posterior_predictive",)
+
+        for group in output_groups:
+            if group in idata:
+                del idata[group]
+
+        parameters_names = [param.label for param in self.spec.conditional_parameters.values()]
+        responses_names = get_response_prediction_names(self.spec.response_term, kind)
+
+        if data is None:
+            self._predict_in_sample(
+                idata,
+                parameters_names,
+                responses_names,
+                include_group_specific,
+                random_seed,
+                kind,
+                progressbar,
+            )
+        else:
+            self._predict_out_of_sample(
+                idata,
+                data,
+                parameters_names,
+                responses_names,
+                include_group_specific,
+                random_seed,
+                kind,
+                progressbar,
+            )
+
+        if inplace:
+            return None
+
+        return idata
+
+    def compute_log_likelihood(
+        self,
+        idata,
+        data: pd.DataFrame | None,
+        inplace: bool = True,
+        progressbar: bool = False,
+    ):
+        if not inplace:
+            idata = deepcopy(idata)
+
+        if "log_likelihood" in idata:
+            del idata["log_likelihood"]
+
+        if data is None:
+            self._compute_log_likelihood_in_sample(idata, progressbar)
+        else:
+            self._compute_log_likelihood_out_of_sample(idata, data, progressbar)
+
+        idata["log_likelihood"] = as_dataset(idata["log_likelihood"]).assign_attrs(
+            modeling_interface="bambi", modeling_interface_version=__version__
+        )
+
+        if inplace:
+            return None
+
+        return idata
+
+    def compute_log_prior(self, idata, inplace: bool = True):
+        if not inplace:
+            idata = deepcopy(idata)
+
+        # Evaluate the prior on the scale of the stored draws.
+        untransformed_model = remove_value_transforms(self.model)
+        coords, dims = coords_and_dims_for_inferencedata(untransformed_model)
+
+        # PyMC's helper requires every free RV. Select the RVs with draws to support subsets.
+        posterior = as_dataset(idata["posterior"])
+        target_rvs = [rv for rv in untransformed_model.free_RVs if rv.name in posterior]
+        target_names = [rv.name for rv in target_rvs]
+
+        value_vars = [untransformed_model.rvs_to_values[rv] for rv in target_rvs]
+        input_dtypes = {var.name: var.dtype for var in value_vars}
+
+        elemwise_logprior_fn = untransformed_model.compile_fn(
+            inputs=value_vars,
+            outs=untransformed_model.logp(vars=target_rvs, sum=False),
+            on_unused_input="ignore",
+        )
+        input_dataset = posterior[target_names].astype(input_dtypes, copy=False)
+        logdens = apply_function_over_dataset(
+            elemwise_logprior_fn,
+            input_dataset,
+            output_var_names=target_names,
+            sample_dims=("chain", "draw"),
+            dims=dims,
+            coords=coords,
+            progressbar=False,
+        )
+        log_prior = xr.Dataset({name: logdens[name] for name in target_names})
+
+        if "log_prior" in idata:
+            del idata["log_prior"]
+        idata["log_prior"] = log_prior.assign_attrs(
+            modeling_interface="bambi", modeling_interface_version=__version__
+        )
+
+        if inplace:
+            return None
+
+        return idata
+
+    def _predict_in_sample(
+        self,
+        idata,
+        parameters_names,
+        responses_names,
+        include_group_specific,
+        random_seed,
+        kind,
+        progressbar,
+    ) -> None:
+        posterior_for_prediction = as_dataset(idata["posterior"])
+
+        model = self.model
+        if not include_group_specific:
+            model = remove_group_specific_contributions(self._group_specific_state, model)
+
+        # It's assumed the user always wants the parameter 'predictions' (mu, sigma, etc.)
+        with _suppress_logging(), model:
+            deterministics = pm.compute_deterministics(
+                dataset=posterior_for_prediction,
+                var_names=parameters_names,
+                progressbar=progressbar,
+            )
+        # PyMC numbers the computed draws from zero, even when the trace has draw labels.
+        deterministics = deterministics.assign_coords(
+            {
+                dim: posterior_for_prediction.coords[dim]
+                for dim in ("chain", "draw")
+                if dim in posterior_for_prediction.coords
+            }
+        )
+        posterior_for_prediction = posterior_for_prediction.assign(deterministics)
+
+        idata["posterior"] = as_dataset(idata["posterior"]).assign(
+            posterior_for_prediction[parameters_names]
+        )
+
+        if kind in ("response", "response_conditional", "time_and_cause"):
+            prediction_model = pm.model.fgraph.clone_model(model)
+            prediction_model = replace_response_variables(
+                self.spec.response_term, prediction_model, kind
+            )
+            interventions = build_response_interventions(
+                self.spec.response_term,
+                prediction_model,
+                self.spec.family,
+                kind,
+                self.spec.parameters,
+            )
+            if interventions:
+                prediction_model = pm.do(prediction_model, interventions)
+
+            build_response_prediction_variables(
+                self.spec.response_term,
+                prediction_model,
+                self.spec.family,
+                kind,
+                self.spec.parameters,
+            )
+
+            with _suppress_logging(), prediction_model:
+                predictions = pm.sample_posterior_predictive(
+                    trace=posterior_for_prediction,
+                    var_names=responses_names,
+                    random_seed=random_seed,
+                    progressbar=progressbar,
+                )
+
+            idata["posterior_predictive"] = as_dataset(predictions["posterior_predictive"])
+
+    def _predict_out_of_sample(
+        self,
+        idata,
+        data: pd.DataFrame,
+        parameters_names,
+        responses_names,
+        include_group_specific,
+        random_seed,
+        kind,
+        progressbar,
+    ) -> None:
+        new_data, new_coords, factor_plans = self._build_new_data(data, "prediction", kind)
+        out_of_sample_plans = [
+            plan for plan in factor_plans if (plan.groups_index == -1).any() or plan.groups_new
+        ]
+        var_names = parameters_names[:]
+        if kind in ("response", "response_conditional", "time_and_cause"):
+            var_names += responses_names
+
+        trace = as_dataset(idata["posterior"])
+
+        model, group_specific_state = _clone_model_with_group_specific_state(
+            self._group_specific_state, self.model
+        )
+        model = replace_response_variables(self.spec.response_term, model, kind)
+        pm.set_data(new_data=new_data, coords=new_coords, model=model)
+
+        if not include_group_specific:
+            model = remove_group_specific_contributions(group_specific_state, model)
+        elif out_of_sample_plans:
+            if bmb_config["SPARSE_DOT"]:
+                model = add_new_sparse_group_specific_contributions(
+                    factor_plans, group_specific_state, model
+                )
+            else:
+                model = add_new_dense_group_specific_contributions(
+                    factor_plans, group_specific_state, model
+                )
+
+        interventions = build_response_interventions(
+            self.spec.response_term,
+            model,
+            self.spec.family,
+            kind,
+            self.spec.parameters,
+        )
+        if interventions:
+            model = pm.do(model, interventions)
+        build_response_prediction_variables(
+            self.spec.response_term,
+            model,
+            self.spec.family,
+            kind,
+            self.spec.parameters,
+        )
+
+        with _suppress_logging(), model:
+            predictions = pm.sample_posterior_predictive(
+                trace=trace,
+                var_names=var_names,
+                progressbar=progressbar,
+                random_seed=random_seed,
+                extend_inferencedata=False,
+                predictions=True,
+            )
+
+        idata["predictions"] = as_dataset(predictions["predictions"])
+        if "predictions_constant_data" in predictions:
+            idata["predictions_constant_data"] = as_dataset(
+                predictions["predictions_constant_data"]
+            )
+
+    def _compute_log_likelihood_in_sample(self, trace, progressbar) -> None:
+        with _suppress_logging(), self.model:
+            pm.compute_log_likelihood(
+                idata=trace, extend_inferencedata=True, progressbar=progressbar
+            )
+
+    def _compute_log_likelihood_out_of_sample(self, trace, data: pd.DataFrame, progressbar) -> None:
+        new_data, new_coords, factor_plans = self._build_new_data(data, "log_likelihood")
+        out_of_sample_plans = [
+            plan for plan in factor_plans if (plan.groups_index == -1).any() or plan.groups_new
+        ]
+
+        if out_of_sample_plans:
+            factors = tuple(plan.factor_name for plan in out_of_sample_plans)
+            raise ValueError(
+                f"Cannot compute log likelihood for new groups of the factors {factors}."
+            )
+
+        model = pm.model.fgraph.clone_model(self.model)
+        pm.set_data(new_data, coords=new_coords, model=model)
+        model = replace_response_variables(self.spec.response_term, model)
+
+        with _suppress_logging(), model:
+            pm.compute_log_likelihood(
+                idata=trace,
+                var_names=[self.spec.response_term.label],
+                extend_inferencedata=True,
+                progressbar=progressbar,
+            )
+
+    def _build_new_data(self, data: pd.DataFrame, purpose: str, kind: str | None = None):
+        data = prepare_new_data(
+            self.spec,
+            data,
+            include_response=purpose == "log_likelihood",
+        )
+        new_coords = {"__obs__": range(len(data))}
+        new_data = build_new_response_data(
+            self.spec.response_term,
+            data,
+            self.spec.family,
+            purpose,
+            kind,
+        )
+        factor_plans: list[DenseGroupSpecificFactorPlan] = []
+
+        for parameter_info in self._conditional_info.values():
+            if bmb_config["SPARSE_DOT"] and parameter_info.group_specific_terms:
+                parameter_data, parameter_factor_plans, parameter_coords = (
+                    build_new_sparse_conditional_parameter_data(parameter_info, data, self.model)
+                )
+                new_coords.update(parameter_coords)
+            else:
+                parameter_data, parameter_factor_plans = build_new_dense_conditional_parameter_data(
+                    parameter_info, data, self.model
+                )
+            new_data.update(parameter_data)
+            factor_plans.extend(parameter_factor_plans)
+
+        for parameter in self.spec.parameter_graph.expression_nodes.values():
+            new_data.update(build_new_nonlinear_data(parameter, data))
+
+        return new_data, new_coords, factor_plans
+
+    def _run_mcmc(
+        self,
+        draws,
+        tune,
+        chains,
+        cores,
+        discard_tuned_samples,
+        omit_offsets,
+        include_response_params,
+        init,
+        n_init,
+        random_seed,
+        nuts,
+        sampler_backend,
+        **kwargs,
+    ):
+        model = self._sampling_model(omit_offsets)
+        vars_to_sample = pm.util.get_default_varnames(
+            model.unobserved_value_vars, include_transformed=False
+        )
+        vars_to_sample = [variable.name for variable in vars_to_sample]
+
+        intermediate_nonlinear_parameter_names = self._intermediate_nonlinear_parameter_names
+        vars_to_sample = [
+            var for var in vars_to_sample if var not in intermediate_nonlinear_parameter_names
+        ]
+
+        if not include_response_params:
+            response_parameter_names = [
+                param.label for param in self.spec.conditional_parameters.values()
+            ]
+            vars_to_sample = [var for var in vars_to_sample if var not in response_parameter_names]
+
+        # pm.sample routes nuts settings via kwargs.pop("nuts", {}); only inject when provided
+        # to avoid passing nuts=None which causes pm.sample's internal nuts_kwargs.copy() to fail.
+        if nuts is not None:
+            kwargs["nuts"] = nuts
+
+        with model:
+            try:
+                idata = pm.sample(
+                    draws=draws,
+                    tune=tune,
+                    chains=chains,
+                    cores=cores,
+                    discard_tuned_samples=discard_tuned_samples,
+                    init=init,
+                    n_init=n_init,
+                    random_seed=random_seed,
+                    var_names=vars_to_sample,
+                    nuts_sampler=sampler_backend,
+                    **kwargs,
+                )
+            except (RuntimeError, ValueError):
+                if "ValueError: Mass matrix contains" in traceback.format_exc() and init == "auto":
+                    _logger.info(
+                        "\nThe default initialization using init='auto' has failed, trying to "
+                        "recover by switching to init='adapt_diag'",
+                    )
+                    idata = pm.sample(
+                        draws=draws,
+                        tune=tune,
+                        chains=chains,
+                        cores=cores,
+                        discard_tuned_samples=discard_tuned_samples,
+                        init="adapt_diag",
+                        n_init=n_init,
+                        random_seed=random_seed,
+                        var_names=vars_to_sample,
+                        nuts_sampler=sampler_backend,
+                        **kwargs,
+                    )
+                else:
+                    raise
+
+        for group in idata.children:
+            idata[group] = as_dataset(idata[group]).assign_attrs(
+                modeling_interface="bambi", modeling_interface_version=__version__
+            )
+
+        return idata
+
+    def _run_vi(self, omit_offsets, random_seed, **kwargs):
+        with self._sampling_model(omit_offsets):
+            self.vi_approx = pm.fit(random_seed=random_seed, **kwargs)
+        return self.vi_approx
+
+    def _run_laplace(self, draws, omit_offsets, include_response_params):
+        """Fit a model using a Laplace approximation.
+
+        Mainly for pedagogical use, provides reasonable results for approximately Gaussian
+        posteriors. The approximation can be very poor for some models  like hierarchical ones.
+
+        Parameters
+        ----------
+        draws : int
+            The number of samples to draw from the posterior distribution.
+        omit_offsets : bool
+            Omits offset terms in the `DataTree` object returned when the model includes
+            group specific effects.
+        include_response_params : bool
+            Include parameters of the response distribution in the output.
+
+        Returns
+        -------
+        A DataTree containing the posterior draws.
+        """
+        map_model = self.model
+        offset_terms = self.model.__bambi_attrs__["offset_terms"]
+        if offset_terms:
+            # find_MAP omits transform Jacobians. Include the change of variables
+            # for group coefficients so it finds the mode on the offset scale.
+            with pm.model.fgraph.clone_model(self.model) as map_model:
+                for label in offset_terms:
+                    coefficient = map_model[label]
+                    transform = map_model.rvs_to_transforms[coefficient]
+                    log_jac = transform.log_jac_det(coefficient, *coefficient.owner.inputs)
+                    pm.Potential(f"{label}_offset__jacobian", pt.sum(log_jac))
+
+        maps = pm.find_MAP(model=map_model)
+        point = {var.name: maps[var.name] for var in self.model.value_vars}
+        # PyMC includes the transform Jacobians when computing the Hessian.
+        hessian = pm.find_hessian(point, model=self.model)
+
+        if np.linalg.det(hessian) == 0:
+            raise np.linalg.LinAlgError("Singular matrix. Use mcmc or vi method")
+
+        cov = np.linalg.inv(hessian)
+        modes = np.concatenate([value.ravel() for value in point.values()])
+
+        samples = np.random.multivariate_normal(modes, cov, size=draws)
+
+        response_parameter_names = [
+            parameter.label for parameter in self.spec.conditional_parameters.values()
+        ]
+        intermediate_nonlinear_parameter_names = self._intermediate_nonlinear_parameter_names
+        idata = _posterior_samples_to_idata(
+            samples,
+            self._sampling_model(omit_offsets),
+            excluded_var_names=response_parameter_names
+            + list(intermediate_nonlinear_parameter_names),
+        )
+
+        if include_response_params:
+            with self.model:
+                posterior = pm.compute_deterministics(
+                    dataset=as_dataset(idata["posterior"]),
+                    var_names=response_parameter_names,
+                    extend_dataset=True,
+                    progressbar=False,
+                )
+            idata["posterior"] = posterior
+
+        return idata
+
+    def _check_dependencies(self, inference_method):
+        """Dependency checking given the selected inference method."""
+        required_packages = {
+            "numpyro": ["numpyro", "jax"],
+            "blackjax": ["blackjax", "jax"],
+            "nutpie": ["nutpie"],
+        }
+
+        if inference_method in required_packages:
+            missing = []
+            for package in required_packages[inference_method]:
+                try:
+                    __import__(package)
+                except ImportError:
+                    missing.append(package)
+
+            if missing:
+                raise ImportError(
+                    f"'{inference_method}' requires package(s): {', '.join(missing)}. "
+                )
+
+
+def _clone_model_with_group_specific_state(
+    group_specific_state: GroupSpecificGraphState, model: pm.Model
+) -> tuple[pm.Model, GroupSpecificGraphState]:
+    """Clone a model and map group-specific graph state to cloned variables."""
+    fgraph, memo = fgraph_from_model(model)
+    cloned_model = model_from_fgraph(fgraph, mutate_fgraph=True)
+    return cloned_model, group_specific_state.clone(memo)
+
+
+def _posterior_samples_to_idata(
+    samples: np.ndarray,
+    model: pm.Model,
+    excluded_var_names: tuple[str, ...] = (),
+) -> DataTree:
+    """Convert Laplace samples in value-variable space to a `DataTree`.
+
+    Parameters
+    ----------
+    samples : np.ndarray
+        Posterior draws with shape `(draw, n_value_variables)`. Values must be ordered
+        according to `model.value_vars` and stored in their unconstrained representation.
+    model : pm.Model
+        PyMC model that defines the value variables and the unobserved variables to record.
+    excluded_var_names : tuple[str, ...], optional
+        Names of unobserved variables not to evaluate or store in the posterior trace.
+
+    Returns
+    -------
+    DataTree
+        Posterior draws converted to constrained variables and deterministics selected for the
+        trace.
+    """
+    initial_point = model.initial_point()
+    variables = model.value_vars
+
+    var_info = {}
+    for name, value in initial_point.items():
+        var_info[name] = (value.shape, value.size)
+
+    length_pos = len(samples)
+    varnames = [v.name for v in variables]
+
+    variables = [
+        variable
+        for variable in pm.util.get_default_varnames(
+            model.unobserved_value_vars, include_transformed=False
+        )
+        if variable.name not in excluded_var_names
+    ]
+
+    with model:
+        # pylint:disable=no-member
+        strace = pm.backends.ndarray.NDArray(name=model.name, vars=variables)
+        strace.setup(length_pos, 0)
+
+    for i in range(length_pos):
+        value = []
+        size = 0
+        for varname in varnames:
+            shape, new_size = var_info[varname]
+            var_samples = samples[i][size : size + new_size]
+            value.append(var_samples.reshape(shape))
+            size += new_size
+        strace.record(point=dict(zip(varnames, value)), in_warmup=False)
+
+    idata = pm.to_inference_data(pm.backends.base.MultiTrace([strace]), model=model)
+    return idata

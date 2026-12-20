@@ -1,11 +1,6 @@
-# pylint: disable=unused-argument
-from typing import Callable
-
 from xarray.core.dataarray import DataArray
 
-# A comparison function performs an operation (op) between a reference and
-# a contrast DataArray and returns a result DataArray
-ComparisonFunc = Callable[[DataArray, DataArray], DataArray]
+from bambi.interpret._typing import ComparisonFunc, SlopeFunc
 
 
 def diff(reference: DataArray, contrast: DataArray) -> DataArray:
@@ -62,10 +57,29 @@ def lift(reference: DataArray, contrast: DataArray) -> DataArray:
     return (contrast - reference) / reference
 
 
+def odds_ratio(reference: DataArray, contrast: DataArray) -> DataArray:
+    """Compute the ratio of the odds under the alternative to the odds under the reference.
+
+    Parameters
+    ----------
+    reference : DataArray
+        Probability of the event under the reference.
+    contrast : DataArray
+        Probability of the same event under the alternative.
+
+    Returns
+    -------
+    DataArray
+        The odds ratio `(contrast / (1 - contrast)) / (reference / (1 - reference))`.
+    """
+    return (contrast / (1 - contrast)) / (reference / (1 - reference))
+
+
 COMPARISON_TYPES: dict[str, ComparisonFunc] = {
     "diff": diff,
     "ratio": ratio,
     "lift": lift,
+    "odds_ratio": odds_ratio,
 }
 
 
@@ -75,7 +89,7 @@ def get_comparison_func(comparison: str | ComparisonFunc) -> ComparisonFunc:
     Parameters
     ----------
     comparison : str or ComparisonFunc
-        Either a string name from the registry ("diff", "ratio", "lift")
+        Either a string name from the registry ("diff", "ratio", "lift", "odds_ratio")
         or a custom callable with signature (reference, contrast) -> result.
 
     Returns
@@ -106,13 +120,9 @@ def get_comparison_func(comparison: str | ComparisonFunc) -> ComparisonFunc:
             )
 
 
-# A slope function scales the raw derivative (dydx) given the evaluation point x
-# and the response y, and returns a scaled DataArray
-SlopeFunc = Callable[[DataArray, DataArray, DataArray], DataArray]
-
-
+# pylint: disable=unused-argument
 def dydx(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
-    """Unit change in x associated with a unit change in y.
+    """Unit change in y per unit change in x.
 
     Parameters
     ----------
@@ -132,7 +142,7 @@ def dydx(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
 
 
 def eyex(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
-    """Percent change in x associated with a percent change in y.
+    """Percent change in y per percent change in x.
 
     Parameters
     ----------
@@ -151,8 +161,9 @@ def eyex(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
     return derivative * (x / y)
 
 
+# pylint: disable=unused-argument
 def eydx(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
-    """Unit change in x associated with a percent change in y.
+    """Percent change in y per unit change in x.
 
     Parameters
     ----------
@@ -172,7 +183,7 @@ def eydx(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
 
 
 def dyex(derivative: DataArray, x: DataArray, y: DataArray) -> DataArray:
-    """Percent change in x associated with a unit change in y.
+    """Unit change in y per percent change in x.
 
     Parameters
     ----------

@@ -53,6 +53,10 @@
       subtitle: Direct, indirect, and total effects
       href: mediation_analysis.ipynb
       thumbnail: thumbnails/mediation_analysis.png
+    - title: Shrinkage priors
+      subtitle: The R2D2 prior with many predictors
+      href: r2d2_prior.ipynb
+      thumbnail: thumbnails/r2d2_prior.png
 - category: Generalized Linear Models
   description: ""
   tiles:
@@ -115,6 +119,14 @@
 - category: More advanced models
   description: ""
   tiles:
+    - title: Nonlinear expressions
+      subtitle: Scientific parameters and hierarchical curves
+      href: nonlinear_expressions.ipynb
+      thumbnail: thumbnails/nonlinear_expressions.png
+    - title: Bayesian model building
+      subtitle: Golf putting from first principles
+      href: golf_putting.ipynb
+      thumbnail: thumbnails/golf_putting.png
     - title: Distributional models
       subtitle: Many parameters simultaneously
       href: distributional_models.ipynb
@@ -154,14 +166,30 @@
       subtitle: Compute and plot predictions on new data
       href: plot_predictions.ipynb
       thumbnail: thumbnails/plot_predictions.png
+    - title: Conditional means and variances
+      subtitle: Explore how delivery times vary with distance
+      href: response_moments.ipynb
+      thumbnail: thumbnails/response_moments.png
     - title: Comparisons
       subtitle: Compare outputs between groups
       href: plot_comparisons.ipynb
       thumbnail: thumbnails/plot_comparisons.png
+    - title: Averaging predictions and comparisons
+      subtitle: Compare cancellation probabilities across plans and regions
+      href: averaging_predictions.ipynb
+      thumbnail: thumbnails/averaging_predictions.png
+    - title: Linear contrasts
+      subtitle: Compare predictions, slopes and pay gaps across industries
+      href: linear_contrasts.ipynb
+      thumbnail: thumbnails/linear_contrasts.png
     - title: Slopes
       subtitle: Determine how the response changes
       href: plot_slopes.ipynb
       thumbnail: thumbnails/plot_slopes.png
+    - title: Causal inference
+      subtitle: Estimate treatment effects, dose-response curves and risk ratios
+      href: causal_effects.ipynb
+      thumbnail: thumbnails/causal_effects.png
 - category: Sensitivity analysis
   description: ""
   tiles:

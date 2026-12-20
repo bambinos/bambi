@@ -9,11 +9,15 @@ source:
   branch: main
 versions:
   - tag: dev
-    label: "0.22.0 (dev)"
-    version: "0.22.0"
+    label: "0.23.0 (dev)"
+    version: "0.23.0"
     prerelease: true
-    # Serve development docs at the root until the first versioned release.
+
+  - tag: "0.22.0"
+    label: "0.22.0"
+    version: "0.22.0"
     latest: true
+    git_ref: "0.22.0"
 authors:
   - name: Tomás Capretto
     role: Maintainer
@@ -83,6 +87,10 @@ reference:
     - title: Setting up priors
       contents:
         - Prior
+        - Block
+        - Param
+        - R2D2
+        - R2D2M2
     - title: Custom families
       contents:
         - Family
@@ -96,8 +104,19 @@ reference:
     - title: Interpretations
       contents:
         - interpret.comparisons
+        - interpret.contrast
         - interpret.predictions
         - interpret.slopes
+    - title: Causal inference
+      desc: Estimate treatment effects and dose-response curves for a chosen population
+      contents:
+        - causal.ate
+        - causal.att
+        - causal.atu
+        - causal.dose_response
+        - causal.standardized_means
+        - causal.plot_effects
+        - causal.CausalResult
     - title: Data
       contents:
         - clear_data_home

@@ -10,7 +10,7 @@
 /*.ipynb
 *.pyc
 /.quarto/
-build
+/build/
 dist/
 tags
 pixi.lock

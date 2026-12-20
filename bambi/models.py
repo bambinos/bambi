@@ -2,55 +2,81 @@
 # pylint: disable=too-many-positional-arguments
 import logging
 import warnings
-from copy import deepcopy
+import textwrap
+from copy import copy, deepcopy
+from dataclasses import dataclass
 from importlib.metadata import version
 
 import formulae as fm
 import numpy as np
 import pandas as pd
-import pymc as pm
 import xarray as xr
 from arviz_plots import plot_dist
-from arviz_stats import residual_r2
-from pymc.backends.arviz import apply_function_over_dataset, coords_and_dims_for_inferencedata
-from pymc.model.transform.conditioning import remove_value_transforms
+from arviz_stats import bayesian_r2, residual_r2
+from formulae.matrices import ResponseMatrix
 
 from bambi.backend import PyMCModel
 from bambi.config import config
 from bambi.defaults import get_builtin_family
-from bambi.families import Family, univariate
-from bambi.formula import Formula, check_ordinal_formula
-from bambi.model_components import (
-    ConstantComponent,
-    DistributionalComponent,
-    ResponseComponent,
+from bambi.parameters import (
+    Conditional,
+    ConditionalCoefficient,
+    ConditionalParameter,
+    Hyperparameter,
+    Marginal,
+    MarginalCoefficient,
+    MarginalParameter,
 )
-from bambi.priors import Prior, PriorScaler
+from bambi.families import Family
+from bambi.families.builtin import (
+    AdjacentCategory,
+    Bernoulli,
+    ContinuationRatio,
+    Cumulative,
+    DirichletMultinomial,
+    Multinomial,
+    OrderedStereotype,
+    StoppingRatio,
+)
+from bambi.families.types import DimType
+from bambi.formula import Formula, formula_has_intercept
+from bambi.nonlinear import (
+    ParameterDependencyGraph,
+    SUPPORTED_FUNCTIONS,
+    parameter_dependency_order,
+    split_predictor,
+)
+from bambi.priors import Block, Prior
+from bambi.scaling import scale_priors
+from bambi.terms import ResponseTerm
 from bambi.transformations import transformations_namespace
 from bambi.utils import (
     as_dataset,
-    clean_formula_lhs,
-    get_aliased_name,
-    indentify,
     listify,
     remove_common_intercept,
-    wrapify,
 )
 
 _log = logging.getLogger("bambi")
 
-ORDINAL_FAMILIES = (univariate.Cumulative, univariate.StoppingRatio)
+ORDINAL_FAMILIES = (
+    AdjacentCategory,
+    ContinuationRatio,
+    Cumulative,
+    OrderedStereotype,
+    StoppingRatio,
+)
 
 __version__ = version("bambi")
 
 
-class Model:
+class Model:  # pylint: disable=too-many-public-methods
     """Specification of model class
 
     Parameters
     ----------
     formula : str or Formula
-        A model description written using the formula syntax from the `formulae` library.
+        A model description written using one or more model formulas. See `Formula` for
+        formula syntax and nonlinear coefficient semantics.
     data : pd.DataFrame
         A pandas dataframe containing the data on which the model will be fit, with column
         names matching variables defined in the formula.
@@ -58,35 +84,42 @@ class Model:
         A specification of the model family (analogous to the family object in R). Either
         a string, or an instance of class [](`bambi.Family`). If a string is passed, a
         family with the corresponding name must be defined in the defaults loaded at `Model`
-        initialization. Valid pre-defined families are `"bernoulli"`, `"beta"`,
-        `"binomial"`, `"categorical"`, `"gamma"`, `"gaussian"`, `"negativebinomial"`,
-        `"poisson"`, `"t"`, and `"wald"`. Defaults to `"gaussian"`.
+        initialization. Defaults to `"gaussian"`.
     priors : dict, optional
         Optional specification of priors for one or more terms. A dictionary where the keys are
         the names of terms in the model, "common," "group_specific," or the name of a model
-        component, and the values are instances of class `Prior`. A distributional component
-        name (e.g. "sigma" when it is modeled with a formula) maps to a nested dictionary of
+        component, and values can be `Prior`, `R2D2`, `R2D2M2`, or `dict`. An observational model
+        parameter (e.g. "sigma" when it is modeled with a formula) maps to a nested dictionary of
         the same form; a constant component name maps directly to a `Prior`, a number, or an
         array. If priors are unset, use automatic priors inspired by the R rstanarm library.
+        Use `Block` to specify joint priors or share hyperparameters across terms.
+        Use `Param` to reference a marginal parameter by name in a prior.
         Names that don't match any term or component are reported with a warning; set
         `bmb.config["UNUSED_PRIORS"]` to `"error"` or `"ignore"` to change that.
         Bare term priors can be combined with priors nested under the parent component. If both
         specify the same term, the nested parent prior takes precedence.
+        For nonlinear models, coefficients without a formula accept a direct prior.
+        Coefficients with additive formulas accept a term-prior dictionary.
+        Nonlinear coefficients are scalar by default and are shared across response categories.
+        A nonlinear coefficient expression can depend on a vector-valued modeled parameter.
     link : str or dict of str to str, optional
         The name of the link function to use. Valid names are `"cloglog"`, `"identity"`,
-        `"inverse_squared"`, `"inverse"`, `"log"`, `"logit"`, `"probit"`, and
-        `"softmax"`. Not all the link functions can be used with all the families.
+        `"inverse_squared"`, `"inverse"`, `"log"`, `"logexpm1"`, `"logit"`, `"probit"`,
+        and `"softmax"`.
+        Not all the link functions can be used with all the families.
         If a dictionary, keys are the names of the target parameters and the values are the names
         of the link functions.
+        For nonlinear formulas, each parameter's inverse link is applied once to its complete
+        predictor.
     categorical : str or list of str, optional
         The names of any variables to treat as categorical. Can be either a single variable
         name, or a list of names. If categorical is `None`, the data type of the columns in
         the `data` will be used to infer handling. In cases where numeric columns are
         to be treated as categorical (e.g., group specific factors coded as numerical IDs),
         explicitly passing variable names via this argument is recommended.
-    potentials : A list of 2-tuples, optional
+    potentials : list of 2-tuples, optional
         Optional specification of potentials. A potential is an arbitrary expression added to the
-        likelihood, this is generally useful to add constrains to models, that are difficult to
+        likelihood, this is generally useful to add constraints to models, that are difficult to
         express otherwise. The first term of a 2-tuple is the name of a variable in the model, the
         second a lambda function expressing the desired constraint.
         If a constraint involves n variables, you can pass n 2-tuples or pass a tuple which first
@@ -94,11 +127,10 @@ class Model:
         and order of the lambda function has to match the number and order of the variable names.
     dropna : bool, optional
         When `True`, rows with any missing values in either the predictors or outcome are
-        automatically dropped from t, optionalhe dataset in a listwise manner.
-    auto_scale : bool
-        If `True` (default), priors are automatically rescaled to the data
-        (to be weakly informative) any time default priors are used. Note that any priors
-        explicitly set by the user will always take precedence over default priors.
+        automatically dropped from the dataset in a listwise manner, optional.
+    auto_scale : bool, optional
+        If `True` (default), scale eligible default priors using the data. Explicit
+        priors retain their supplied values unless constructed with `auto_scale=True`.
     noncentered : bool or dict[str, bool], optional
         Default parameterization for group-specific terms.
         `True` (default) uses non-centered; `False` uses centered. Can also be a `dict`
@@ -106,11 +138,10 @@ class Model:
         defaults; missing keys default to `True`, unknown keys raise. Per-`Prior`
         `noncentered=` overrides this setting.
     center_predictors : bool, optional
-        If `True` (default), and if there is an intercept in the common terms, the data is
-        centered by subtracting the mean. The centering is undone after sampling to provide
-        the actual intercept in all distributional components that have an intercept. Note
-        that this changes the interpretation of the prior on the intercept because it refers
-        to the intercept of the centered data.
+        If `True` (default), subtract the training column means from common predictors
+        in formulas with an intercept. The intercept prior then applies at those means.
+        Bambi reports intercepts on the original predictor scale in both prior and
+        posterior samples.
     extra_namespace : dict, optional
         Additional user supplied variables with transformations or data to include in the
         environment where the formula is evaluated. Defaults to `None`.
@@ -132,12 +163,12 @@ class Model:
         center_predictors=True,
         extra_namespace=None,
     ):
-        # attributes that are set later
-        self._components = {}  # Constant and Distributional components
-        self.built = False  # build()
+        if not isinstance(data, pd.DataFrame):
+            raise ValueError("'data' must be a pandas DataFrame.")
 
-        # build() will loop over this, calling _set_priors()
-        self._added_priors = {}
+        # attributes that are set later
+        self.parameters = {}
+        self.built = False  # build()
 
         self.family = None  # _add_response()
         self.backend = None  # _set_backend()
@@ -149,142 +180,339 @@ class Model:
         self.potentials = potentials
         self.center_predictors = center_predictors
 
-        # Read and clean data
-        if not isinstance(data, pd.DataFrame):
-            raise ValueError("'data' must be a pandas DataFrame.")
-
-        # Some columns are converted to categorical
-        self.data = with_categorical_cols(data, categorical)
-
-        # Handle priors
+        # Prevent modification of user-suplied priors.
         priors = {} if priors is None else deepcopy(priors)
 
-        # Obtain design matrices and related objects.
         na_action = "drop" if dropna else "error"
 
         # Handle additional namespaces
         additional_namespace = transformations_namespace.copy()
         if not isinstance(extra_namespace, (type(None), dict)):
             raise ValueError("'namespace' must be a dictionary or None")
+        additional_namespace.update(extra_namespace or {})
 
-        if isinstance(extra_namespace, dict):
-            additional_namespace.update(extra_namespace)
-
-        # Create family
+        # Create family. Sets `family` attribute.
         self._set_family(family, link)
-        self._warn_deprecated_c_response()
 
-        ## Main component
-        if isinstance(self.family, ORDINAL_FAMILIES):
-            self.formula = check_ordinal_formula(self.formula)
-            # Notice the intercept is added so formulae constrains categorical predictors, avoiding
-            # linear dependencies with the cutpoints.
-            # Then the intercept is removed from the design matrix because of the cutpoints.
-            design = fm.design_matrices(
-                self.formula.main + " + 1",
-                self.data,
-                na_action,
-                1,
-                additional_namespace,
-            )
-            design = remove_common_intercept(design)
-        else:
-            design = fm.design_matrices(
-                self.formula.main, self.data, na_action, 1, additional_namespace
-            )
+        # Temporary method to handle deprecated count response
+        self._convert_deprecated_c_response()
 
-        if design.response is None:
+        nonlinear_params = set(self.formula.nlpars)
+        likelihood_params = set(self.family.likelihood.params)
+        auxiliary_params = set(self.family.auxiliary_parameters)
+        data_names = set(data.columns)
+        marginal_params = auxiliary_params - set(self.formula.additionals_lhs)
+        invalid_lhs = set(self.formula.additionals_lhs) - nonlinear_params - auxiliary_params
+        invalid_nlpars = nonlinear_params & (SUPPORTED_FUNCTIONS | {"nl"})
+
+        # Formulae checks for data column conflicts. Bambi also reserves parameter and prior names.
+        reserved = nonlinear_params | likelihood_params | {"common", "group_specific"}
+        conflicts = self.formula.terms.keys() & reserved
+        if conflicts:
+            raise ValueError(f"Conflicting matrix term names: {sorted(conflicts)}.")
+
+        if nonlinear_params & data_names:
             raise ValueError(
-                "No outcome variable is set! "
-                "Please specify an outcome variable using the formula interface."
+                "Nonlinear parameter names must not also be data columns: "
+                f"{sorted(nonlinear_params & data_names)}."
             )
 
-        # Merge bare term priors with nested parent priors; nested entries take precedence.
+        if nonlinear_params & likelihood_params:
+            raise ValueError(
+                "Nonlinear parameter names must not be observational model parameter names: "
+                f"{sorted(nonlinear_params & likelihood_params)}."
+            )
+
+        if invalid_lhs:
+            raise ValueError(
+                f"Additional formulas contain invalid parameter names: {sorted(invalid_lhs)}."
+            )
+
+        if invalid_nlpars:
+            raise ValueError(
+                "Nonlinear parameter names must not be supported function names: "
+                f"{sorted(invalid_nlpars)}."
+            )
+
+        # Start processing model formulas
         parent_name = self.family.likelihood.parent
-        parent_priors = {name: prior for name, prior in priors.items() if name != parent_name}
-        if parent_name in priors:
-            parent_priors.update(priors[parent_name])
-
-        # Add response component
-        self._response_component = ResponseComponent(design.response, self)
-
-        # Add component for parent parameter
-        self._components[self.family.likelihood.parent] = DistributionalComponent(
-            self.family.likelihood.parent, design, parent_priors, self, is_parent=True
+        formulas = {parent_name: self.formula.main} | dict(
+            zip(self.formula.additionals_lhs, self.formula.additionals)
         )
 
-        # Get auxiliary parameters, so we add either distributional components or constant ones
-        auxiliary_parameters = self.family.auxiliary_parameters
+        parameter_names = nonlinear_params | (likelihood_params - data_names)
+        parameters_config = {}
 
-        ## Other components
-        ### Distributional
-        for name, extra_formula in zip(self.formula.additionals_lhs, self.formula.additionals):
-            # Check 'name' is part of parameter values
-            if name not in auxiliary_parameters:
-                raise ValueError(
-                    f"'{name}' is not a parameter of the family."
-                    f"Available parameters: {auxiliary_parameters}."
+        for param_name, param_formula in formulas.items():
+            linear_formula, nonlinear_expr = split_predictor(
+                param_formula.split("~", 1)[-1], parameter_names
+            )
+            if nonlinear_expr is not None:
+                ambiguous = nonlinear_expr.symbols & likelihood_params & data_names
+                if ambiguous:
+                    raise ValueError(
+                        "Observational model parameter names must not also be data columns "
+                        f"in nonlinear expressions: {sorted(ambiguous)}."
+                    )
+            parameters_config[param_name] = {
+                "linear": {"formula": linear_formula},
+                "nonlinear": {
+                    "expr": nonlinear_expr,
+                    "data_names": set(),
+                    "dependencies": set(),
+                },
+            }
+
+        self.data = prepare_data(
+            data=data,
+            formula=self.formula,
+            categorical=categorical,
+            dropna=dropna,
+            parameters_config=parameters_config,
+        )
+
+        # Determine nonlinear parameter dependencies (other parameters) and validate data columns
+        for parameter in parameters_config.values():
+            nl = parameter["nonlinear"]
+            if nl["expr"] is not None:
+                nl["dependencies"].update(nl["expr"].symbols & parameter_names)
+                nl["data_names"].update(nl["expr"].symbols - nl["dependencies"])
+                unknown = nl["data_names"] - set(self.data.columns)
+                nonnumeric = sorted(
+                    name
+                    for name in nl["data_names"] - unknown
+                    if not pd.api.types.is_numeric_dtype(self.data[name])
+                )
+                errors = []
+                if unknown:
+                    errors.append(
+                        "No nonlinear parameter formula or data column was found for symbol(s): "
+                        f"{sorted(unknown)}."
+                    )
+                if nonnumeric:
+                    errors.append(
+                        f"Nonlinear expression data must be numeric. "
+                        f"Invalid column(s): {nonnumeric}."
+                    )
+                if errors:
+                    raise ValueError(" ".join(errors))
+
+        # Reject declared non-linear parameters that are not used.
+        used_nlpars = {
+            dependency
+            for parameter in parameters_config.values()
+            for dependency in parameter["nonlinear"]["dependencies"]
+            if dependency in nonlinear_params
+        }
+        unused = nonlinear_params - used_nlpars
+        if unused:
+            raise ValueError(
+                "Nonlinear parameter name(s) not used by the expression graph: "
+                f"{sorted(unused)}."
+            )
+
+        response_name = self.formula.main.partition("~")[0].strip()
+        parent_linear_formula = parameters_config[parent_name]["linear"]["formula"]
+        response_formula = f"{response_name} ~ {parent_linear_formula or '1'}"
+
+        if isinstance(self.family, ORDINAL_FAMILIES):
+            if parent_linear_formula is not None and formula_has_intercept(parent_linear_formula):
+                warnings.warn("The intercept is omitted in ordinal families")
+
+            # The temporary intercept constrains categorical predictors, and it's then removed.
+            response_formula = response_formula + " + 1"
+
+        response_design = fm.design_matrices(
+            response_formula,
+            self.data,
+            na_action,
+            1,
+            additional_namespace,
+            terms=self.formula.terms,
+        )
+
+        if isinstance(self.family, ORDINAL_FAMILIES):
+            response_design = remove_common_intercept(response_design)
+
+        self.response_term = ResponseTerm(response_design.response)
+        if isinstance(self.family, OrderedStereotype) and len(self.response_term.levels or []) < 3:
+            raise ValueError("The 'osm' family requires at least three response categories.")
+
+        self._response_component = _ResponseComponentAdapter(
+            self.response_term, response_design.response, self
+        )
+
+        if self.response_term.is_competing_risks:
+            # Competing risks use a model-local family with cause-specific parameters.
+            self.family = copy(self.family)
+            self.family.PARAMETERS = {
+                name: self.family.get_param_spec(name)._replace(ndim=1, coefs_dim=DimType.RESPONSE)
+                for name in self.family.likelihood.params
+            }
+
+        dependencies = dict.fromkeys(self.family.likelihood.params, ())
+        dependencies.update(dict.fromkeys(self.formula.nlpars, ()))
+        for name, parameter_info in parameters_config.items():
+            dependencies[name] = tuple(sorted(parameter_info["nonlinear"]["dependencies"]))
+
+        # Ordinal probabilities also depend on the auxiliary parameters.
+        if isinstance(self.family, ORDINAL_FAMILIES):
+            dependencies[parent_name] = tuple(
+                sorted(set(dependencies[parent_name]) | auxiliary_params)
+            )
+
+        # Sorting allows reproducibility
+        declaration_order = (
+            tuple(sorted(marginal_params))
+            + (parent_name,)
+            + tuple(sorted(auxiliary_params - marginal_params))
+            + tuple(sorted(self.formula.nlpars))
+        )
+        parameter_order = parameter_dependency_order(dependencies, declaration_order)
+
+        # Build non-linear coefficients and parameters in the appropriate order
+        nonlinear_coefficients = {}
+        for name in parameter_order:
+            if name in marginal_params:
+                self.parameters[name] = MarginalParameter(name, priors.get(name), self)
+                continue
+
+            if name in nonlinear_params and name not in parameters_config:
+                nonlinear_coefficients[name] = MarginalCoefficient(name, priors.get(name), self)
+                continue
+
+            parameter_info = parameters_config[name]
+            nlexpr = parameter_info["nonlinear"]["expr"]
+            linear_formula = parameter_info["linear"]["formula"]
+
+            if linear_formula is None:
+                design = None
+            elif name == parent_name:
+                design = response_design
+            else:
+                design = fm.design_matrices(
+                    linear_formula,
+                    self.data,
+                    na_action,
+                    1,
+                    additional_namespace,
+                    terms=self.formula.terms,
                 )
 
-            # Create design matrix, only for the response part
-            design = fm.design_matrices(
-                clean_formula_lhs(extra_formula),
-                self.data,
-                na_action,
-                1,
-                additional_namespace,
-            )
+            parameter_priors = {}
+            if design is not None:
+                parameter_priors = priors.get(name, {})
+                if not isinstance(parameter_priors, dict):
+                    raise ValueError(
+                        f"Priors for conditional parameter '{name}' must be a dictionary."
+                    )
 
-            # If priors were not passed, pass an empty dictionary
-            component_priors = priors.get(name, {})
+                if name == parent_name:
+                    bare_priors = {
+                        key: value for key, value in priors.items() if key not in parameter_names
+                    }
+                    parameter_priors = bare_priors | parameter_priors
 
-            # Create distributional component
-            self._components[name] = DistributionalComponent(
-                name, design, component_priors, self, is_parent=False
-            )
+            if name in nonlinear_params:
+                nonlinear_coefficients[name] = ConditionalCoefficient(
+                    name=name,
+                    design=design,
+                    priors=parameter_priors,
+                    spec=self,
+                    expression=nlexpr,
+                    data_names=sorted(parameter_info["nonlinear"]["data_names"]),
+                    nonlinear_coefficients={
+                        dependency: nonlinear_coefficients[dependency]
+                        for dependency in dependencies[name]
+                        if dependency in nonlinear_params
+                    },
+                )
+            else:
+                self.parameters[name] = ConditionalParameter(
+                    name=name,
+                    design=design,
+                    priors=parameter_priors,
+                    spec=self,
+                    is_parent=name == parent_name,
+                    expression=nlexpr,
+                    data_names=sorted(parameter_info["nonlinear"]["data_names"]),
+                    nonlinear_coefficients={
+                        dependency: nonlinear_coefficients[dependency]
+                        for dependency in dependencies[name]
+                        if dependency in nonlinear_params
+                    },
+                )
 
-            # Remove parameter name from the list
-            auxiliary_parameters.remove(name)
+        self._formula_dependencies = dependencies
+        self.parameter_graph = self._build_parameter_graph(
+            self.parameters | nonlinear_coefficients, priors
+        )
 
-        ### Constant
-        for name in auxiliary_parameters:
-            component_prior = priors.get(name, None)
-            self._components[name] = ConstantComponent(name, component_prior, self)
-
-        # Validate prior names, now that every component and its terms are known.
-        self._check_prior_names(priors)
-
-        # Validate per-component noncentered dict, now that all components are known.
+        # Validate per-parameter noncentered dict, now that all parameters are known.
         if isinstance(self.noncentered, dict):
-            unknown = set(self.noncentered) - set(self._components)
+            valid_parameters = set(self._quantities)
+            unknown = set(self.noncentered) - valid_parameters
             if unknown:
                 raise ValueError(
-                    f"Unknown component name(s) in `noncentered`: {sorted(unknown)}. "
-                    f"Valid component names for this model: {sorted(self._components)}."
+                    f"Unknown parameter name(s) in `noncentered`: {sorted(unknown)}. "
+                    f"Valid parameter names for this model: {sorted(valid_parameters)}."
                 )
 
         # Build priors
         self._build_priors()
 
-    def _warn_deprecated_c_response(self):
-        if self.family.name not in ("multinomial", "dirichlet_multinomial"):
-            return
+    @property
+    def _quantities(self):
+        """Observational-model parameters, nonlinear coefficients and named hyperparameters."""
+        return self.parameter_graph.nodes
 
-        response = fm.model_description(self.formula.main).response
-        if response is None or len(response.term.components) != 1:
-            return
+    @property
+    def _marginal_quantities(self):
+        """Parameters, nonlinear coefficients and hyperparameters shared across observations."""
+        return {
+            name: quantity
+            for name, quantity in self._quantities.items()
+            if isinstance(quantity, Marginal)
+        }
 
-        component = response.term.components[0]
-        call = getattr(component, "call", None)
-        if call is None or call.callee != "c":
-            return
+    @property
+    def _conditional_quantities(self):
+        """Parameters and nonlinear coefficients defined by a formula."""
+        return {
+            name: quantity
+            for name, quantity in self._quantities.items()
+            if isinstance(quantity, Conditional)
+        }
 
-        warnings.warn(
-            f"Using 'c(...)' as the response for the '{self.family.name}' family is deprecated. "
-            "Use 'counts(...)' instead. It will stop working in a future version.",
-            FutureWarning,
-            stacklevel=3,
-        )
+    def get_terms(self):
+        """Return formula terms from all conditional quantities."""
+        terms = {}
+        for quantity in self._conditional_quantities.values():
+            design = quantity.design
+            if design is None:
+                continue
+            if design.common:
+                terms.update(design.common.terms)
+            if design.group:
+                terms.update(design.group.terms)
+        return terms
+
+    def get_covariates(self):
+        """Return observed covariate names from formulas and expressions."""
+        terms = self.get_terms()
+        covariates = []
+        # Formulae resolves the variable names of common and group-specific terms,
+        # including those nested in calls or operations, e.g. `np.log(x + 1)`
+        for term in terms.values():
+            covariates.extend(term.var_names)
+
+        for parameter in self.parameter_graph.expression_nodes.values():
+            covariates.extend(parameter.data_names)
+
+        # Don't include non-covariate names (#797)
+        covariates = [name for name in covariates if name in self.data]
+
+        return np.unique(covariates)
 
     def fit(
         self,
@@ -294,7 +522,7 @@ class Model:
         omit_offsets=True,
         include_mean=None,
         include_response_params=False,
-        inference_method="pymc",
+        inference_method=None,
         init="auto",
         n_init=50000,
         chains=None,
@@ -317,7 +545,7 @@ class Model:
         discard_tuned_samples : bool, optional
             Whether to discard posterior samples of the tune interval. Defaults to `True`.
         omit_offsets : bool, optional
-            Omits offset terms in the `InferenceData` object returned when the model includes
+            Omits offset terms in the `DataTree` object returned when the model includes
             group specific effects. Defaults to `True`.
         include_mean : bool, optional, deprecated
             **This argument is deprecated and will be removed in future versions**.
@@ -325,14 +553,14 @@ class Model:
         include_response_params : bool, optional
             Include parameters of the response distribution in the output. These usually take more
             space than other parameters as there's one of them per observation. Defaults to `False`.
-        inference_method : str, optional
-            The method to use for fitting the model. By default, `"pymc"`. This automatically
-            assigns an MCMC method best suited for each kind of variables, like NUTS for continuous
-            variables and Metropolis for non-binary discrete ones. NUTS implementations include
-            `"pymc"`, `"nutpie"`, `"blackjax"`, and `"numpyro"`. Alternatively, `"vi"`, in which
-            case the model will be fitted using variational inference as implemented in PyMC using
-            the `fit` function. Finally, `"laplace"`, in which case a Laplace approximation is used
-            and is not recommended other than for pedagogical use.
+        inference_method : str or None, optional
+            The method to use for fitting the model. If `None` (default), Bambi lets the backend
+            select the MCMC sampler: PyMC uses nutpie when it is installed and compatible with the
+            model and sampling options, otherwise it uses its built-in sampler. Pass `"pymc"` to
+            always use the built-in sampler. NUTS implementations include `"pymc"`, `"nutpie"`,
+            `"blackjax"`, and `"numpyro"`. Alternatively, `"vi"` fits the model using variational
+            inference as implemented in PyMC's `fit` function. Finally, `"laplace"` uses a Laplace
+            approximation and is not recommended other than for pedagogical use.
         init : str, optional
             Initialization method. Defaults to `"auto"`. The available methods are:
 
@@ -370,12 +598,12 @@ class Model:
             A dictionary of NUTS sampler settings passed directly to `pm.sample(nuts=...)`, e.g.
             `model.fit(nuts={"target_accept": 0.9, "max_treedepth": 12})`.
         kwargs : dict
-            For other kwargs see the documentation for ``pm.sample()``.
+            For other kwargs see the documentation for `pm.sample()`.
 
         Returns
         -------
-        `InferenceData` or `Approximation`
-            It returns an `InferenceData` if `inference_method` is `"pymc"`, `"nutpie"`,
+        `DataTree` or `Approximation`
+            It returns a `DataTree` if `inference_method` is `"pymc"`, `"nutpie"`,
             `"blackjax"`, `"numpyro"`, or `"laplace"`, and an `Approximation` object if  `"vi"`.
         """
         method = kwargs.pop("method", None)
@@ -406,11 +634,11 @@ class Model:
             self.build()
 
         # Tell user which event is being modeled
-        if isinstance(self.family, univariate.Bernoulli):
+        if isinstance(self.family, Bernoulli):
             _log.info(
                 "Modeling the probability that %s==%s",
                 self.response_term.name,
-                str(self.response_term.success),
+                str(self.response_term.reference or 1),
             )
 
         if include_mean is not None:
@@ -442,8 +670,8 @@ class Model:
 
         Creates an instance of the underlying PyMC model and adds all the necessary terms to it.
         """
-        self.backend = PyMCModel()
-        self.backend.build(self)
+        self.backend = PyMCModel(self)
+        self.backend.build()
         self.built = True
 
     def set_priors(self, priors=None, common=None, group_specific=None):
@@ -458,66 +686,163 @@ class Model:
             reported with a warning; set `bmb.config["UNUSED_PRIORS"]` to `"error"` or
             `"ignore"` to change that.
         common : Prior, int, float or None, optional
-            A prior specification to apply to all common terms included in the model.
+            A prior for the parent parameter's common terms, excluding the intercept.
+            Use `priors={"Intercept": prior}` to set the intercept prior.
         group_specific : Prior, int, float or None, optional
             A prior specification to apply to all group specific terms included in the model.
         """
-        if priors is not None:
-            # Validate before touching any state, so a rejected call leaves the model as it was.
-            self._check_prior_names(priors)
+        priors = deepcopy(priors) if priors is not None else {}
+        parent_name = self.family.likelihood.parent
+        parent = self.parameters[parent_name]
+        parent_priors = {}
 
-        kwargs = dict(zip(["priors", "common", "group_specific"], [priors, common, group_specific]))
-        self._added_priors.update(kwargs)
-        self._build_priors()  # After updating, we need to rebuild priors.
+        if common is not None:
+            parent_priors["common"] = deepcopy(common)
+
+        if group_specific is not None:
+            parent_priors["group_specific"] = deepcopy(group_specific)
+
+        if parent.design is None and parent_priors:
+            raise ValueError(
+                "Set priors by coefficient name instead of 'common' or 'group_specific'."
+            )
+
+        # Bare names override keyword arguments. Nested parent priors take precedence.
+        nodes = self._quantities.copy()
+        updates = {}
+        for name, prior in priors.items():
+            if name not in nodes:
+                parent_priors[name] = prior
+                continue
+            if isinstance(nodes[name], Conditional) and not isinstance(prior, dict):
+                raise ValueError(f"Priors for conditional parameter '{name}' must be a dictionary.")
+            updates[name] = prior
+
+        if parent.design is not None and parent_priors:
+            updates[parent_name] = parent_priors | updates.get(parent_name, {})
+
+        # Apply updates to copies so the original model stays unchanged until validation passes.
+        for name, prior in updates.items():
+            quantity = copy(nodes[name])
+            if isinstance(quantity, Conditional):
+                quantity.terms = {key: copy(term) for key, term in quantity.terms.items()}
+            quantity.update_priors(prior)
+            nodes[name] = quantity
+
+        graph = self._build_parameter_graph(nodes, priors)
+
+        # Formulas can share coefficient objects, so keep the original nodes.
+        for name in updates.keys() & graph.nodes.keys():
+            current = self._quantities[name]
+            updated = graph.nodes[name]
+            if isinstance(current, Conditional):
+                current.blocks = updated.blocks
+                current.terms = updated.terms
+            else:
+                current.prior = updated.prior
+            graph.nodes[name] = current
+        self.parameter_graph = graph
+        self._build_priors()
         self.built = False
 
-    def _build_priors(self):
-        """Carry out all operations related to the construction and/or scaling of priors."""
-        # Set custom priors that have been passed via `Model.set_priors()`
-        self._set_priors(**self._added_priors)
+    def _build_parameter_graph(self, quantities, priors):
+        """Combine dependencies from formulas and priors."""
+        # Rebuild from the formulas so unreferenced hyperparameters drop out.
+        nodes = {
+            name: node for name, node in quantities.items() if name in self._formula_dependencies
+        }
+        term_names = {
+            term.name
+            for node in nodes.values()
+            if isinstance(node, Conditional)
+            for term in node.terms.values()
+        }
+        reserved = term_names | {"common", "group_specific", self.response_term.name}
 
-        # Prepare all priors
-        for component in self.conditional_parameters.values():
-            component.build_priors()
-
-        for name, component in self.marginal_parameters.items():
-            if isinstance(component.prior, Prior):
-                component.prior.auto_scale = False
-            elif isinstance(component.prior, (int, float)):
+        # Block hyperparameters share the namespace of user-specified parameters.
+        block_parameters = {}
+        reserved_names = reserved | nodes.keys() | priors.keys()
+        for node in nodes.values():
+            if not isinstance(node, Conditional):
                 continue
-            elif component.prior is not None:
-                raise ValueError(f"'{component.prior}' is not a valid prior.")
-            else:
-                default_prior = self.family.default_priors.get(name, None)
-                if default_prior is None:
-                    raise ValueError(f"The component '{name}' needs a prior.")
-                component.prior = default_prior
 
-        # Scale priors if there is at least one term in the model and auto_scale is True
-        if self.auto_scale:
-            self.scaler = PriorScaler(self)
-            self.scaler.scale()
+            for block in node.blocks.values():
+                names = block.hyperparameters.keys()
+                conflicts = names & (reserved_names | block_parameters.keys())
+                if conflicts:
+                    raise ValueError(f"Conflicting block hyperparameters: {sorted(conflicts)}.")
 
-    def _check_prior_names(self, priors):
-        """Report names in `priors` that don't match any term or component."""
+                block_parameters.update(block.hyperparameters)
+
+        dependencies = {}
+        pending = list(self._formula_dependencies)
+        while pending:
+            name = pending.pop()
+            references = {args[key].name for args, key in nodes[name].prior_references}
+            formula_dependencies = self._formula_dependencies.get(name, ())
+            dependencies[name] = tuple(sorted(references.union(formula_dependencies)))
+
+            for ref in sorted(references & nodes.keys()):
+                if not isinstance(nodes[ref], Marginal):
+                    raise ValueError(
+                        f"Parameter '{ref}' must be marginal to be used as a prior argument."
+                    )
+
+            # A named prior can itself reference other hyperparameters.
+            for ref in sorted(references - nodes.keys()):
+                if ref in reserved:
+                    raise ValueError(f"Parameter '{ref}' conflicts with a term or reserved name.")
+                if ref in block_parameters:
+                    nodes[ref] = block_parameters[ref]
+                elif ref in quantities:
+                    nodes[ref] = quantities[ref]
+                elif isinstance(priors.get(ref), Prior):
+                    nodes[ref] = Hyperparameter(ref, priors[ref], self)
+                else:
+                    raise ValueError(f"Unknown parameter '{ref}' in prior for '{name}'.")
+                pending.append(ref)
+
+        order = parameter_dependency_order(dependencies, tuple(nodes))
+        self._check_prior_names(priors | block_parameters, nodes)
+        return ParameterDependencyGraph(nodes, dependencies, order)
+
+    def _build_priors(self):
+        nodes = self._quantities
+        for quantity in nodes.values():
+            quantity.build_priors()
+            # Replace each Param with its Marginal so priors reflect later alias changes.
+            for args, key in quantity.prior_references:
+                args[key] = nodes[args[key].name]
+
+        scale_priors(self)
+
+    def _check_prior_names(self, priors, nodes):
+        """Report names in `priors` that don't match any term or parameter."""
         behavior = config["UNUSED_PRIORS"]
         if behavior == "ignore":
             return
 
-        parent_name = self.family.likelihood.parent
-        valid = (
-            set(self._components)
-            | set(self._components[parent_name].terms)
-            | {"common", "group_specific"}
-        )
+        valid = set(nodes)
+        parent_parameter = nodes[self.family.likelihood.parent]
+        if parent_parameter.design is not None:
+            valid |= set(parent_parameter.terms) | {"common", "group_specific"}
 
         unused = []
         for name, value in priors.items():
+            if isinstance(name, Block):
+                if parent_parameter.design is None:
+                    raise ValueError(f"No terms for {name} in '{parent_parameter.name}'.")
+                continue
             if name not in valid:
                 unused.append(name)
-            elif isinstance(value, dict) and name in self.conditional_parameters:
-                nested_valid = set(self._components[name].terms) | {"common", "group_specific"}
-                unused.extend(f"{name}.{n}" for n in sorted(set(value) - nested_valid))
+                continue
+            node = nodes.get(name)
+            if isinstance(node, Conditional) and node.design is not None:
+                nested_valid = set(node.terms) | {"common", "group_specific"}
+                for nested_name in set(value) - nested_valid:
+                    # Block.resolve() validates the selected term names separately.
+                    if not isinstance(nested_name, Block):
+                        unused.append(f"{name}.{nested_name}")
 
         if not unused:
             return
@@ -529,66 +854,22 @@ class Model:
         else:
             raise ValueError(f"{message} Valid names for this model: {sorted(valid)}.{hint}")
 
-    def _set_priors(self, priors=None, common=None, group_specific=None):
-        """Internal version of `set_priors()`, with same arguments.
-
-        Runs during `Model._build_priors()`.
-        """
-        # Arguments `common` and `group_specific` only affect the parent component.
-        # Same names could also be used in a nested dictionary for other distributional components.
-        parent_name = self.family.likelihood.parent
-        parent_component = self._components[parent_name]
-
-        if common is not None:
-            for term in parent_component.common_terms.values():
-                term.prior = common
-
-        if group_specific is not None:
-            for term in parent_component.group_specific_terms.values():
-                term.prior = group_specific
-
-        if priors is not None:
-            # `normalized_priors` maps component names to their prior specifications:
-            #   - a term-to-prior dict for distributional components,
-            #   - a single prior for constant components.
-            # Bare term priors are merged into the parent component, with explicitly nested
-            # parent priors taking precedence.
-            normalized_priors = {name: priors[name] for name in self._components if name in priors}
-            parent_priors = {
-                name: prior for name, prior in priors.items() if name not in self._components
-            }
-            if parent_name in normalized_priors:
-                parent_priors.update(normalized_priors[parent_name])
-            normalized_priors[parent_name] = parent_priors
-
-            # Make sure mutation of Prior objects within update_priors does not have side effects.
-            normalized_priors = deepcopy(normalized_priors)
-
-            for name, component in self._components.items():
-                prior = normalized_priors.get(name)
-                if prior is not None:
-                    component.update_priors(prior)
-
     def _set_family(self, family, link):
         """Set the Family of the model
 
         Parameters
         ----------
-        family : str or bambi.families.Family
+        family : str or Family
             A specification of the model family.
             Either a string, or an instance of class `families.Family`.
             If a string is passed, a family with the corresponding name must be defined in the
             defaults loaded at model initialization.
         link : str or dict of str to str
             The name of the link function to use. Valid names are `"cloglog"`, `"identity"`,
-            `"inverse_squared"`, `"inverse"`, `"log"`, `"logit"`, `"probit"`, and
+            `"inverse_squared"`, `"inverse"`, `"log"`, `"logexpm1"`, `"logit"`, `"probit"`, and
             `"softmax"`. Not all the link functions can be used with all the families.
             If a dictionary, keys are the names of the target parameters and the values are the
             names of the link functions.
-
-        Returns
-        -------
-        `None`
         """
 
         # If string, get builtin family
@@ -613,13 +894,49 @@ class Model:
 
         self.family = family
 
+    def _convert_deprecated_c_response(self):
+        """Replace the deprecated `c(...)` count response with `counts(...)`."""
+        if not isinstance(self.family, (Multinomial, DirichletMultinomial)):
+            return
+
+        response = fm.model_description(self.formula.main, terms=self.formula.terms).response
+        if response is None or len(response.term.components) != 1:
+            return
+
+        component = response.term.components[0]
+        call = getattr(component, "call", None)
+        if call is None or call.callee != "c":
+            return
+
+        lhs, separator, rhs = self.formula.main.partition("~")
+        lhs = lhs.replace("c", "counts", 1)
+        self.formula = Formula(
+            lhs + separator + rhs,
+            *self.formula.additionals,
+            nlpars=self.formula.nlpars,
+            terms=self.formula.terms,
+        )
+        warnings.warn(
+            f"Using 'c(...)' as the response for the '{self.family.name}' family is deprecated. "
+            "Use 'counts(...)' instead.",
+            FutureWarning,
+            stacklevel=3,
+        )
+
     def set_alias(self, aliases):
-        """Set aliases for the terms and auxiliary parameters in the model
+        """Set aliases for the response, parameters, coefficients and terms.
 
         Parameters
         ----------
-        aliases : dict of str to str
-            A dictionary where key represents the original term name and the value is the alias.
+        aliases : dict
+            Map original names to aliases. For distributional and nonlinear models, use nested
+            dictionaries keyed by modeled parameter names. Inside each dictionary, map term names
+            or the parameter's own name to strings. The response and marginal quantities,
+            including named hyperparameters, take strings directly. For example,
+            `{"a": {"a": "baseline", "Intercept": "a0"},
+            "mu": {"mu": "mean"}, "y": "response"}` aliases a nonlinear coefficient, its
+            intercept, the parent, and the response. Formulas and prior dictionaries continue to
+            use original names. The model must be rebuilt after setting aliases.
 
         Returns
         -------
@@ -628,108 +945,92 @@ class Model:
         if not isinstance(aliases, dict):
             raise ValueError(f"'aliases' must be a dictionary, not a {type(aliases)}.")
 
-        # Keep track of any passed aliases that are not used
         missing_names = []
+        marginal_quantities = self._marginal_quantities
+        response_names = (self.response_term.name, self.response_term.full_name)
 
-        # If there is a single distributional component (the response)
-        #   * Keys are the names of the terms and the values are their aliases.
-        # If there are multiple distributional components
-        #   * Keys are the name of the components responses
-        #     * If it's a constant component, the value must be a string
-        #     * If it's a distributional component, the value must be a dictionary
-        #        * Here, names are term names, and values are their aliases
-        #     * There's unavoidable redundancy in the response name
-        #       "sigma": {"sigma": "alias"}}
-        if len(self.conditional_parameters) == 1:  # pylint: disable=too-many-nested-blocks
-            parent_component = self._components[self.family.likelihood.parent]
+        # A single conditional parameter without nonlinear expressions uses a flat dictionary.
+        # For distributional and nonlinear models:
+        #   * The response and marginal quantities take a string.
+        #   * Conditional quantities take a dictionary of term aliases. Use the quantity's
+        #     own name to alias it, e.g. {"sigma": {"sigma": "scale", "x": "slope"}}.
+        if len(self.conditional_parameters) == 1 and not self.parameter_graph.expression_nodes:
+            parent_parameter = self.parameters[self.family.likelihood.parent]
             for name, alias in aliases.items():
                 assert isinstance(alias, str)
-
-                # Monitor if this particular alias is used
                 is_used = False
 
-                # If it's the name of the parent parameter
+                # One name can match several targets, e.g. residual and group scales.
                 if name == self.family.likelihood.parent:
-                    parent_component.alias = alias
+                    parent_parameter.alias = alias
                     is_used = True
 
-                if name in self.marginal_parameters:
-                    assert isinstance(alias, str)
-                    self.marginal_parameters[name].alias = alias
+                if name in marginal_quantities:
+                    marginal_quantities[name].alias = alias
                     is_used = True
 
-                # If it's a term name
-                if name in parent_component.terms:
-                    parent_component.terms[name].alias = alias
+                if name in parent_parameter.terms:
+                    parent_parameter.terms[name].alias = alias
                     is_used = True
 
-                # Now add aliases for hyperpriors in group specific terms
-                for term in parent_component.group_specific_terms.values():
-                    if name in term.prior.args:
+                # Apply the same alias to matching hyperpriors across group-specific terms.
+                for term in parent_parameter.group_specific_terms.values():
+                    if term.prior is not None and name in term.prior.args:
                         term.hyperprior_alias = {name: alias}
                         is_used = True
 
-                # If it's the name of the response
-                if name == self._response_component.response.name:
+                if name in response_names:
                     self.response_term.alias = alias
                     is_used = True
 
-                # Add any aliases not used in prior logic to unused alias list
-                if is_used is False:
+                if not is_used:
                     missing_names.append(name)
         else:
-            for component_name, component_aliases in aliases.items():
-                if component_name in self.marginal_parameters:
-                    if not isinstance(component_aliases, str):
+            for parameter_name, parameter_aliases in aliases.items():
+                if parameter_name in marginal_quantities or parameter_name in response_names:
+                    if not isinstance(parameter_aliases, str):
                         raise TypeError(
-                            f"The alias for '{component_name}' must be a string, "
-                            f"not a {type(component_aliases)}."
+                            f"The alias for '{parameter_name}' must be a string, "
+                            f"not a {type(parameter_aliases)}."
                         )
-                    self.marginal_parameters[component_name].alias = component_aliases
-                elif component_name == self._response_component.response.name:
-                    if not isinstance(component_aliases, str):
-                        raise TypeError(
-                            f"The alias for '{component_name}' must be a string, "
-                            f"not a {type(component_aliases)}."
-                        )
-                    self.response_term.alias = component_aliases
-                else:
-                    parameter_names = list(self.conditional_parameters)
-                    if component_name not in self.conditional_parameters:
-                        raise ValueError(
-                            f"'{component_name}' is not a parameter of the model. When more than "
-                            "one parameter depends on predictors, 'aliases' must use the parameter "
-                            f"names ({', '.join(parameter_names)}) as keys and dictionaries "
-                            "that map term names to aliases as values, e.g. "
-                            f"{{'{parameter_names[0]}': {{'term_name': 'alias'}}}}."
-                        )
-                    if not isinstance(component_aliases, dict):
-                        raise TypeError(
-                            f"The aliases for the parameter '{component_name}' must be a "
-                            "dictionary that maps term names to aliases, "
-                            f"not a {type(component_aliases)}."
-                        )
-                    component = self.conditional_parameters[component_name]
-                    for name, alias in component_aliases.items():
-                        is_used = False
+                    target = marginal_quantities.get(parameter_name, self.response_term)
+                    target.alias = parameter_aliases
+                    continue
 
-                        if name in component.terms:
-                            component.terms[name].alias = alias
+                if parameter_name not in self._quantities:
+                    raise ValueError(
+                        f"'{parameter_name}' is not a parameter of the model. "
+                        "Use parameter or coefficient names "
+                        f"({', '.join(self._quantities)}) as keys, and nest term aliases "
+                        "under the corresponding name."
+                    )
+                if not isinstance(parameter_aliases, dict):
+                    raise TypeError(
+                        f"The aliases for the parameter '{parameter_name}' must be a "
+                        "dictionary that maps term names to aliases, "
+                        f"not a {type(parameter_aliases)}."
+                    )
+
+                parameter = self._quantities[parameter_name]
+                for name, alias in parameter_aliases.items():
+                    assert isinstance(alias, str), "Alias must be a string"
+                    is_used = False
+
+                    if name in parameter.terms:
+                        parameter.terms[name].alias = alias
+                        is_used = True
+
+                    if name == parameter.name:
+                        parameter.alias = alias
+                        is_used = True
+
+                    for term in parameter.group_specific_terms.values():
+                        if term.prior is not None and name in term.prior.args:
+                            term.hyperprior_alias = {name: alias}
                             is_used = True
 
-                        # Useful for non-response distributional components
-                        if name == component.name:
-                            component.alias = alias
-                            is_used = True
-
-                        for term in component.group_specific_terms.values():
-                            if name in term.prior.args:
-                                term.hyperprior_alias = {name: alias}
-                                is_used = True
-
-                        # Add any aliases not used in prior logic to unused alias list
-                        if is_used is False:
-                            missing_names.append(name)
+                    if not is_used:
+                        missing_names.append(name)
 
         # Report unused aliases
         if missing_names:
@@ -758,7 +1059,7 @@ class Model:
                 "Call .build() to build the model or .fit() to build and sample from the posterior."
             )
 
-    def plot_priors(
+    def plot_priors(  # pylint: disable=too-many-positional-arguments
         self,
         draws=5000,
         var_names=None,
@@ -817,7 +1118,7 @@ class Model:
             The backend to use for plotting.
             If `None`, it inspects whether `plot_connection` is not `None`.
             If it's not, it uses `plot_collection.backend`.
-            Otherweise, it uses `arviz_base.rcParams["plot.backend"]`.
+            Otherwise, it uses `arviz_base.rcParams["plot.backend"]`.
             Forwarded to [](`arviz_plots.plot_dist`).
         labeller : arviz_base.labels.BaseLabeller, optional
             The labeller. If `None`, it uses [](`arviz_base.labels.BaseLabeller`).
@@ -862,9 +1163,6 @@ class Model:
             stats = stats.copy()
             stats["dist"] = stats.get("dist", {}).copy()
 
-        unobserved_rvs_names = []
-        flat_rvs = []
-
         if hdi_prob is not None:
             warnings.warn(
                 "'hdi_prob' has been renamed to 'ci_prob' and will be removed in future versions",
@@ -896,51 +1194,25 @@ class Model:
         if figsize is not None:
             pc_kwargs["figure_kwargs"]["figsize"] = figsize
 
-        for unobserved in self.backend.model.unobserved_RVs:
-            if "Flat" in str(unobserved):
-                flat_rvs.append(unobserved.name)
-            else:
-                # Don't include deterministics that go into the likelihood (e.g. 'mu' normal model)
-                is_likelihood_param = unobserved.name in self.family.likelihood.params
-                is_deterministic = unobserved in self.backend.model.deterministics
-                if is_likelihood_param and is_deterministic:
-                    continue
-                unobserved_rvs_names.append(unobserved.name)
-
-        if var_names is None:
-            var_names = pm.util.get_default_varnames(
-                unobserved_rvs_names, include_transformed=False
-            )
-        else:
-            flat_rvs = [fv for fv in flat_rvs if fv in var_names]
-            var_names = [vn for vn in var_names if vn not in flat_rvs]
-
-        if flat_rvs:
-            _log.info(
-                "Variables %s have flat priors, and hence they are not plotted",
-                ", ".join(flat_rvs),
-            )
-
-        if omit_offsets:
-            var_names = [name for name in var_names if not name.endswith("_offset")]
-
-        if omit_group_specific:
-            group_specific_var_names = [
-                name
-                for component in self.conditional_parameters.values()
-                for name in component.group_specific_terms
-            ]
-            var_names = [name for name in var_names if name not in group_specific_var_names]
-
         pc = None
-        if var_names:
+        var_names = [var_names] if isinstance(var_names, str) else var_names
+        prior_dt = self.backend.prior_predictive(
+            draws=draws,
+            var_names=var_names,
+            omit_offsets=omit_offsets,
+            omit_group_specific=omit_group_specific,
+            prior_only=True,
+            random_seed=random_seed,
+        )
+
+        if prior_dt is not None:
+            var_names = list(as_dataset(prior_dt["prior"]).data_vars)
             # Sort variable names so Intercept is in the beginning
             if "Intercept" in var_names:
                 var_names.insert(0, var_names.pop(var_names.index("Intercept")))
-            pps = self.prior_predictive(draws=draws, var_names=var_names, random_seed=random_seed)
 
             pc = plot_dist(
-                pps,
+                prior_dt,
                 group="prior",
                 var_names=var_names,
                 filter_vars=filter_vars,
@@ -956,6 +1228,7 @@ class Model:
                 stats=stats,
                 **pc_kwargs,
             )
+
         return pc
 
     def prior_predictive(self, draws=500, var_names=None, omit_offsets=True, random_seed=None):
@@ -975,32 +1248,19 @@ class Model:
 
         Returns
         -------
-        InferenceData
-            `InferenceData` object with the groups `prior`, `prior_predictive` and
-            `observed_data`.
+        DataTree
+            `DataTree` object with the groups `prior`, `prior_predictive` and
+            `observed_data`, and, when applicable, `constant_data`.
         """
         self._check_built()
 
-        if var_names is None:
-            variables = self.backend.model.unobserved_RVs + self.backend.model.observed_RVs
-            variables_names = [v.name for v in variables]
-            var_names = pm.util.get_default_varnames(variables_names, include_transformed=False)
-
-        if omit_offsets:
-            var_names = [name for name in var_names if not name.endswith("_offset")]
-
-        idata = pm.sample_prior_predictive(
+        var_names = [var_names] if isinstance(var_names, str) else var_names
+        return self.backend.prior_predictive(
             draws=draws,
             var_names=var_names,
-            model=self.backend.model,
+            omit_offsets=omit_offsets,
             random_seed=random_seed,
         )
-
-        for group in idata.children:
-            getattr(idata, group).attrs["modeling_interface"] = "bambi"
-            getattr(idata, group).attrs["modeling_interface_version"] = __version__
-
-        return idata
 
     def predict(
         self,
@@ -1011,6 +1271,9 @@ class Model:
         include_group_specific=True,
         sample_new_groups=None,
         random_seed=None,
+        progressbar=False,
+        draws=None,
+        thin=None,
     ):
         """Predict method for Bambi models
 
@@ -1018,15 +1281,26 @@ class Model:
 
         Parameters
         ----------
-        idata : InferenceData
-            The `InferenceData` instance returned by `.fit()`.
+        idata : DataTree
+            The `DataTree` instance returned by `.fit()`.
         kind : str, optional
-            Indicates the type of prediction required. Can be `"response_params"` or
-            `"response"`. The first returns draws from the posterior distribution of the
-            likelihood parameters, while the latter returns the draws from the posterior
-            predictive distribution (i.e. the posterior probability distribution for a new
-            observation) in addition to the posterior distribution. Defaults to
-            `"response_params"`.
+            Indicates the type of prediction required. Can be `"response_params"`,
+            `"response"`, `"response_conditional"`, or `"time_and_cause"`.
+
+            * `"response_params"` returns draws from the posterior distribution of the
+              likelihood parameters.
+            * `"response"` returns draws from the posterior predictive response distribution.
+              It is available for every response type and ignores censoring or truncation of the
+              observed response. For competing-risks responses, it draws the first-event time.
+            * `"response_conditional"` is available for censored, truncated, and competing-risks
+              responses only. For censored responses, it conditions the underlying response on the
+              observed censoring restriction. For truncated responses, it draws from the truncated
+              distribution. For competing risks, it conditions right-censored observations on the
+              first event occurring after the observed time. Exact events are drawn as `"response"`.
+            * `"time_and_cause"` is available for competing-risks responses only. It returns
+              first-event times and one-based cause codes in separate variables.
+
+            Defaults to `"response_params"`.
         data : pd.DataFrame or None, optional
             An optional data frame with values for the predictors that are used to obtain
             out-of-sample predictions. If omitted, the original dataset is used.
@@ -1034,131 +1308,120 @@ class Model:
             If `True` it will modify `idata` in-place. Otherwise, it will return a copy of
             `idata` with the predictions added. If `kind="response_params"`, a new variable
             with the name of the parent parameter, e.g. `"mu"` and `"sigma"` for a Gaussian
-            likelihood, or `"p"` for a Bernoulli likelihood, is added to the `posterior` group.
-            If `kind="response"`, it appends a `posterior_predictive` group to `idata`. If
-            any of these already exist, it will be overwritten.
+            likelihood, or `"p"` for a Bernoulli likelihood, is added to the `posterior` group
+            for in-sample predictions or to `predictions` for out-of-sample data. With
+            `kind="response"`, the draws are added to `posterior_predictive` in sample or to
+            `predictions` out of sample. The same applies to
+            `kind="response_conditional"`. With `kind="time_and_cause"`, the
+            first-event times and cause codes are added as separate variables named
+            `<response>_time` and `<response>_cause`. Existing output groups are
+            overwritten. For a transformed univariate response, `<response>` is the first
+            argument of the transformation; for example, predictions from `censored(y, status)`
+            are named `y`. A `c(y1, y2)` or `counts(y1, y2)` response is named `y1_y2`.
         include_group_specific : bool, optional
-            Determines if predictions incorporate group-specific effects. If `False`, predictions
-            are made with common effects only (i.e. group specific are set to zero). Defaults to
-            `True`.
+            Determines if predictions incorporate group-specific effects.
+            If `False`, predictions are made with common effects only
+            (i.e. group specific are set to zero). Defaults to `True`.
+
+            For each posterior draw, Bambi samples one set of coefficients for each new group.
+            All rows belonging to that group share the same coefficients.
+
+            For example, suppose group intercepts follow a `Normal(mu, sigma)` distribution.
+            If all groups share `mu` and `sigma`, Bambi uses the current posterior draw
+            for each estimated parameter and keeps fixed values unchanged.
+
+            If you specified a separate `mu` for each observed group, Bambi uses
+            `mu=0` for new groups. A separate `sigma` for each observed group raises
+            a `ValueError` because the model provides no scale for a new group.
         sample_new_groups : bool or None, optional
-            Deprecated. When explicitly set to `True` or `False`, a `FutureWarning` is emitted
-            because new groups will be handled automatically in a future version. The default
-            `None` preserves the current `False` behavior during this transition.
-            Specifies if it is allowed to obtain predictions for new groups of group-specific terms.
-            When `True`, each posterior sample for the new groups is drawn from the posterior
-            draws of a randomly selected existing group. Since different groups may be selected at
-            each draw, the end result represents the variation across existing groups.
-            The method implemented is equivalent to `sample_new_levels="uncertainty"` in brms.
+            Deprecated and has no effect. Bambi automatically determines how to predict for new
+            groups based on the type of group. Defaults to `None`.
         random_seed : int, RandomState or Generator, optional
             Seed for the random number generator.
+        progressbar : bool, optional
+            Whether to display a progress bar. Defaults to `False`.
+        draws : int or None, optional
+            The number of posterior draws per chain used to obtain predictions. The draws are
+            evenly spaced, and the returned `DataTree` only contains the draws that were used.
+            Cannot be used together with `thin`. Requires `inplace=False`. Defaults to `None`,
+            which uses all the posterior draws.
+        thin : int or None, optional
+            Keep only every `thin`-th posterior draw (see `arviz_stats.thin`). The returned
+            `DataTree` only contains the draws that were used. Cannot be used together with
+            `draws`. Requires `inplace=False`. Defaults to `None`.
 
         Returns
         -------
-        InferenceData or None
+        DataTree or None
         """
-        if sample_new_groups is None:
-            sample_new_groups = False
-        else:
+        if draws is not None and thin is not None:
+            raise ValueError("'draws' and 'thin' cannot be used together.")
+        for name, value in (("draws", draws), ("thin", thin)):
+            if value is None:
+                continue
+            if inplace:
+                raise ValueError(f"'{name}' can only be used with 'inplace=False'.")
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+                raise ValueError(f"'{name}' must be a positive integer, got {value!r}.")
+        if draws is not None:
+            available_draws = idata["posterior"].sizes["draw"]
+            if draws > available_draws:
+                raise ValueError(
+                    f"'draws' ({draws}) cannot be larger than the number of posterior draws "
+                    f"per chain ({available_draws})."
+                )
+
+        if sample_new_groups is not None:
             warnings.warn(
-                "'sample_new_groups' is deprecated and will be removed in a future version. "
-                "New groups will be handled automatically.",
+                "'sample_new_groups' is deprecated and has no effect. Bambi now automatically "
+                "determines how to predict for new groups based on the type of group.",
                 FutureWarning,
                 stacklevel=2,
             )
 
-        if kind not in ("response_params", "response"):
-            raise ValueError("'kind' must be one of 'response_params' or 'response'")
+        if kind not in (
+            "response_params",
+            "response",
+            "response_conditional",
+            "time_and_cause",
+        ):
+            raise ValueError(
+                "'kind' must be one of 'response_params', 'response', 'response_conditional', "
+                "or 'time_and_cause'"
+            )
 
-        if not inplace:
-            idata = deepcopy(idata)
+        if kind == "time_and_cause" and not self.response_term.is_competing_risks:
+            raise ValueError("'kind=time_and_cause' is only available for competing-risks models.")
 
-        # Populate the posterior in the InferenceData object with the likelihood parameters
-        idata = self._compute_likelihood_params(
+        if kind == "response_conditional" and not (
+            self.response_term.is_censored
+            or self.response_term.is_truncated
+            or self.response_term.is_competing_risks
+        ):
+            raise ValueError(
+                "'kind=response_conditional' is only available for censored, truncated, "
+                "or competing-risks models."
+            )
+
+        return self.backend.predict(
             idata=idata,
             data=data,
             include_group_specific=include_group_specific,
-            sample_new_groups=sample_new_groups,
             random_seed=random_seed,
+            kind=kind,
+            inplace=inplace,
+            progressbar=progressbar,
+            draws=draws,
+            thin_factor=thin,
         )
 
-        # Only if requested predict the predictive distribution
-        if kind == "response":
-            response_aliased_name = get_aliased_name(self.response_term)
-            required_kwargs = {
-                "model": self,
-                "posterior": idata.posterior,
-                "random_seed": random_seed,
-            }
-            optional_kwargs = {"data": data}
-
-            posterior_predictive = self.family.posterior_predictive(
-                **required_kwargs, **optional_kwargs
-            )
-            posterior_predictive = posterior_predictive.to_dataset(name=response_aliased_name)
-
-            if "posterior_predictive" in idata:
-                del idata["posterior_predictive"]
-
-            idata["posterior_predictive"] = posterior_predictive
-            idata["posterior_predictive"] = idata["posterior_predictive"].ds.assign_attrs(
-                modeling_interface="bambi", modeling_interface_version=__version__
-            )
-
-        if inplace:
-            return None
-        else:
-            return idata
-
-    def r2_score(self, idata, summary=True):
-        """R² for Bayesian regression models.
-
-        The R², or coefficient of determination, is defined as the proportion of variance
-        in the data that is explained by the model. It is computed as the variance of the
-        predicted values divided by the variance of the predicted values plus the variance
-        of the residuals. For details of the Bayesian R² see [1]_.
-
-        Parameters
-        ----------
-        idata : InferenceData
-            The `InferenceData` instance returned by `.fit()`. It should contain the
-            `posterior_predictive` group, otherwise it will be computed and added to `idata`.
-        summary : bool, optional
-            If `True`, it returns a summary of the Bayesian R². Otherwise, it returns the
-            posterior samples of the Bayesian R².
-
-        Returns
-        -------
-        pandas.Series
-            A series with the following indices:
-            r2: mean value for the Bayesian R²
-            r2_std: standard deviation of the Bayesian R².
-
-        References
-        ----------
-        .. [1] Gelman et al. *R-squared for Bayesian regression models*.
-            The American Statistician. 73(3) (2019). <https://doi.org/10.1080/00031305.2018.1549100>
-        """
-        response_name = self.response_term.name
-        pred_mean = self.family.likelihood.parent
-
-        if pred_mean not in idata.posterior:
-            self.predict(idata, kind="response_params", inplace=True)
-
-        # We should change this to use bayesian_r2 ensuring we pass the correct scale for each
-        # family we could use residual_r2 as a fallback for families we don't have implemented
-        # yet we may want to have an argument to compute the loo_r2 as well or a separate method
-        return residual_r2(idata, pred_mean=pred_mean, obs_name=response_name, summary=summary)
-
-    def compute_log_likelihood(self, idata, data=None, inplace=True):
+    def compute_log_likelihood(self, idata, data=None, inplace=True, progressbar=False):
         """Compute the model's log-likelihood
 
-        **NOTE**: This is a new feature and it may not work in all cases.
-
         Parameters
         ----------
-        idata : InferenceData
-            The `InferenceData` instance returned by `.fit()`.
+        idata : DataTree
+            The `DataTree` instance returned by `.fit()`.
         data : pd.DataFrame or None, optional
             An optional data frame with values for the predictors and the response on which
             the model's log-likelihood function is evaluated.
@@ -1166,182 +1429,205 @@ class Model:
         inplace : bool, optional
             If `True` it will modify `idata` in-place. Otherwise, it will return a copy of
             `idata` with the `log_likelihood` group added.
+        progressbar : bool, optional
+            Whether to display the log-likelihood computation progress bar. Defaults to `False`.
 
         Returns
         -------
-        InferenceData or None
+        DataTree or None
         """
-
-        # These are not formal parameters because it does not make sense to...
-        #   1. compute the log-likelihood omitting the group-specific components of the model.
-        #   2. compute the log-likelihood on unseen groups.
-        include_group_specific = True
-        sample_new_groups = False
-
-        # Get the aliased response name
-        response_aliased_name = get_aliased_name(self.response_term)
-
-        if not inplace:
-            idata = deepcopy(idata)
-
-        # Populate the posterior in the InferenceData object with the likelihood parameters
-        idata = self._compute_likelihood_params(
-            idata=idata,
-            data=data,
-            include_group_specific=include_group_specific,
-            sample_new_groups=sample_new_groups,
+        self._check_built()
+        return self.backend.compute_log_likelihood(
+            idata=idata, data=data, inplace=inplace, progressbar=progressbar
         )
 
-        required_kwargs = {"model": self, "posterior": idata.posterior, "data": data}
-        log_likelihood = self.family.log_likelihood(**required_kwargs)
-        log_likelihood = log_likelihood.to_dataset(name=response_aliased_name)
-
-        if "log_likelihood" in idata:
-            del idata["log_likelihood"]
-
-        idata["log_likelihood"] = log_likelihood
-        idata["log_likelihood"] = idata["log_likelihood"].ds.assign_attrs(
-            modeling_interface="bambi", modeling_interface_version=__version__
-        )
-
-        if inplace:
-            return None
-        else:
-            return idata
-
-    def compute_log_prior(self, idata, inplace=True):
-        """Compute the model's log-prior
+    def moments(self, idata, data=None, include_group_specific=True):
+        """Compute the conditional mean and variance of the response.
 
         Parameters
         ----------
-        idata : InferenceData
-            The `InferenceData` instance returned by `.fit()`.
+        idata : DataTree
+            Posterior draws returned by `fit()`. The method recomputes fitted values for the
+            requested data and group-specific effects without modifying `idata`.
+        data : pd.DataFrame, optional
+            New observations for which to compute the moments. If omitted, use the original
+            observations, even if `idata` contains predictions for other data.
+        include_group_specific : bool, optional
+            Include group-specific effects in the predictions. Defaults to `True`.
+
+        Returns
+        -------
+        tuple of xr.DataArray
+            Conditional mean and variance on the response scale for each posterior draw.
+            A variance shared by all observations can omit the observation dimension.
+
+        Raises
+        ------
+        NotImplementedError
+            If the response or family does not support conditional moments.
+
+        Examples
+        --------
+        >>> mean, variance = model.moments(idata)
+        >>> new_mean, new_variance = model.moments(idata, data=new_data)
+        """
+        response = self.response_term
+        if (
+            response.is_censored
+            or response.is_truncated
+            or response.is_constrained
+            or response.is_competing_risks
+        ):
+            raise NotImplementedError(
+                "Conditional moments are not available for censored, truncated, constrained, "
+                "or competing-risks responses."
+            )
+
+        # Always recompute parameters of the response to ensure consistency with
+        # `data` and `include_group_specific`.
+        idata = self.predict(
+            idata=idata,
+            data=data,
+            kind="response_params",
+            include_group_specific=include_group_specific,
+            inplace=False,
+        )
+
+        if data is None:
+            draws = idata.posterior
+        else:
+            draws = idata.predictions
+
+        params = {name: draws[p.label] for name, p in self.conditional_parameters.items()}
+        for name, parameter in self.marginal_parameters.items():
+            if isinstance(parameter.prior, (int, float)):
+                # Parameter is set to a constant value, use as is.
+                params[name] = xr.DataArray(float(parameter.prior))
+            else:
+                params[name] = idata.posterior[parameter.label]
+
+        if response.is_binomial:
+            if data is None:
+                params["n"] = xr.DataArray(response.data[:, 1], dims="__obs__")
+            elif "trials" in response.scalar_mapping:
+                params["n"] = xr.DataArray(response.scalar_mapping["trials"])
+            else:
+                # It's in the constant data because the prediction adds it there
+                params["n"] = idata.predictions_constant_data[f"{response.label}__trials_data"]
+
+        return self.family.moments(params)
+
+    def r2_score(self, idata, summary=True):
+        r"""Bayesian R² for regression models.
+
+        The R², or coefficient of determination, is defined as the proportion of variance
+        in the data that is explained by the model. For details, see the reference below.
+
+        All the variance terms come from the model. For each posterior draw $s$,
+
+        $$
+        R^2_s = \frac{V_{n=1}^N y_n^{\mathrm{pred}\,s}}
+        {V_{n=1}^N y_n^{\mathrm{pred}\,s} + \mathrm{var}_{\mathrm{res}}^s}
+        $$
+
+        where $y_n^{\mathrm{pred}\,s} = E(\tilde y_n \mid X_n, \theta^s)$ is the modeled
+        predictive mean and
+        $\mathrm{var}_{\mathrm{res}}^s = \frac{1}{N}\sum_{n=1}^N
+        \mathrm{Var}(\tilde y_n \mid X_n, \theta^s)$ is the modeled residual variance.
+        The operator $V_{n=1}^N$ denotes the sample variance across observations.
+        Both are computed on the response scale (after applying the inverse link functions)
+        using the mean and variance of the response distribution of the family. For example,
+        the conditional variance is $\sigma^2$ for the Gaussian family, $p(1 - p)$ for the
+        Bernoulli family, and $\mu$ for the Poisson family. For the von Mises family, the
+        circular variance $1 - I_1(\kappa) / I_0(\kappa)$ is used and the circular
+        $R^2$ is computed (see `arviz_stats.bayesian_r2`).
+
+        When the modeled mean or variance is infinite for some posterior draws (e.g. a
+        Student's t with $\nu \le 2$), the Bayesian R² is not defined and the residual
+        R², which uses the variance of the residuals $y_n - y_n^{\mathrm{pred}\,s}$,
+        is returned instead with a warning.
+
+        Parameters
+        ----------
+        idata : DataTree
+            The `DataTree` returned by `fit()`. The method recomputes fitted values for the
+            original observations without modifying `idata`.
+        summary : bool, optional
+            If `True`, it returns a summary of the R². Otherwise, it returns the posterior draws
+            of the R².
+
+        Returns
+        -------
+        namedtuple or np.ndarray
+            If `summary=True`, a named tuple with a point estimate and the bounds of a credible
+            interval. Otherwise, an array with the R² for each posterior draw.
+
+        Raises
+        ------
+        NotImplementedError
+            If the conditional variance is not defined or not implemented for the family (e.g.
+            categorical, ordinal, multivariate, and mixture cure responses), or the response is
+            censored, truncated, constrained, or has competing risks.
+
+        References
+        ----------
+        Gelman, A., Goodrich, B., Gabry, J., and Vehtari, A. (2019).
+        *R-squared for Bayesian regression models*.
+        The American Statistician, 73(3), 307–309.
+        <https://doi.org/10.1080/00031305.2018.1549100>
+        """
+        try:
+            with warnings.catch_warnings():
+                # Infinite moments are handled below with the residual R² fallback
+                warnings.simplefilter("ignore", UserWarning)
+                mean, variance = self.moments(idata)
+        except NotImplementedError as error:
+            raise NotImplementedError(
+                f"The Bayesian R² is not available for the '{self.family.name}' family. {error}"
+            ) from error
+
+        if not (np.isfinite(mean).all() and np.isfinite(variance).all()):
+            warnings.warn(
+                "The modeled mean or variance of the response is infinite for some posterior "
+                "draws, so the Bayesian R² is not defined. Returning the residual R² instead.",
+                UserWarning,
+            )
+            pred_mean = self.parameters[self.family.likelihood.parent].label
+            return residual_r2(
+                idata, pred_mean=pred_mean, obs_name=self.response_term.name, summary=summary
+            )
+
+        # The residual variance is the average of the conditional variances over observations
+        variance = variance.broadcast_like(mean).mean("__obs__")
+        moments = xr.Dataset({"mean": mean, "variance": variance})
+        return bayesian_r2(
+            xr.DataTree.from_dict({"posterior": moments}),
+            pred_mean="mean",
+            scale="variance",
+            scale_kind="var",
+            summary=summary,
+            circular=self.family.CIRCULAR,
+        )
+
+    def compute_log_prior(self, idata, inplace=True):
+        """Compute the model's log-prior at the posterior draws.
+
+        Parameters
+        ----------
+        idata : DataTree
+            The `DataTree` instance returned by `.fit()`.
         inplace : bool, optional
             If `True` it will modify `idata` in-place. Otherwise, it will return a copy of
             `idata` with the `log_prior` group added.
 
         Returns
         -------
-        InferenceData or None
+        DataTree or None
         """
         if not self.built:
             self.build()
 
-        if not inplace:
-            idata = deepcopy(idata)
-
-        pymc_model = self.backend.model
-
-        # Here we reproduce the logic of `compute_log_density`/`compute_log_prior`
-        # in PyMC. The reason to not use those and pass `var_names` is that the filter
-        # is applied to the output, but not to the input variables. This cause trouble for us
-        # because we need to exclude variables that are not part of the posterior like `*_offset`.
-        umodel = remove_value_transforms(pymc_model)
-        coords, dims = coords_and_dims_for_inferencedata(umodel)
-
-        det_names = {d.name for d in pymc_model.deterministics}
-        posterior = as_dataset(idata["posterior"])
-
-        target_rvs = [
-            rv for rv in umodel.free_RVs if rv.name not in det_names and rv.name in posterior
-        ]
-        target_names = [rv.name for rv in target_rvs]
-        value_vars = [umodel.rvs_to_values[rv] for rv in target_rvs]
-
-        elemwise_logprior_fn = umodel.compile_fn(
-            inputs=value_vars,
-            outs=umodel.logp(vars=target_rvs, sum=False),
-            on_unused_input="ignore",
-        )
-        input_dataset = posterior[target_names].astype(
-            {vv.name: vv.type.dtype for vv in value_vars}, copy=False
-        )
-        logdens = apply_function_over_dataset(
-            elemwise_logprior_fn,
-            input_dataset,
-            output_var_names=target_names,
-            sample_dims=("chain", "draw"),
-            dims=dims,
-            coords=coords,
-            progressbar=False,
-        )
-
-        log_prior = xr.Dataset({name: logdens[name] for name in target_names})
-
-        if "log_prior" in idata:
-            del idata["log_prior"]
-
-        idata["log_prior"] = log_prior
-        idata["log_prior"] = idata["log_prior"].ds.assign_attrs(
-            modeling_interface="bambi", modeling_interface_version=__version__
-        )
-
-        if inplace:
-            return None
-        else:
-            return idata
-
-    def _compute_likelihood_params(
-        self,
-        idata,
-        data=None,
-        include_group_specific=True,
-        sample_new_groups=False,
-        random_seed=None,
-    ):
-        """Computes the parameters of the likelihood (response distribution)
-
-        This is a utility function that populates the posterior group in the InferenceData object
-        with variables required by the model likelihood. This is useful for both posterior
-        predictive sampling and the computation of the log-likelihood function.
-
-        It returns the updated InferenceData object.
-        """
-        means_dict = {}
-        hsgp_dict = {}  # To store the HSGP contributions (they are added to the posterior dataset)
-        response_dim = "__obs__"
-
-        for name, component in self.conditional_parameters.items():
-            var_name = component.alias if component.alias else name
-            means_dict[var_name] = component.predict(
-                idata,
-                data,
-                include_group_specific,
-                hsgp_dict,
-                sample_new_groups,
-                random_seed,
-            )
-
-        # Build the updated posterior dataset from the DataTree child
-        posterior = as_dataset(idata["posterior"])
-
-        # Drop var/dim if already present. Needed for out-of-sample predictions.
-        for var_name in means_dict:
-            if var_name in posterior.data_vars:
-                posterior = posterior.drop_vars(var_name)
-
-        if response_dim in posterior.dims:
-            posterior = posterior.drop_dims(response_dim)
-
-        # Use the first DataArray to get the number of observations
-        obs_n = len(list(means_dict.values())[0].coords.get(response_dim))
-        posterior = posterior.assign_coords({response_dim: list(range(obs_n))})
-
-        for name, value in means_dict.items():
-            posterior[name] = value
-
-        # Add HSGP contributions to the posterior dataset
-        for component in self.conditional_parameters.values():
-            for name, hsgp_contribution in hsgp_dict.items():
-                term = component.hsgp_terms.get(name, None)
-                if term is None:
-                    continue
-                term_aliased_name = get_aliased_name(term)
-                posterior[term_aliased_name] = hsgp_contribution.transpose("chain", "draw", ...)
-
-        idata["posterior"] = posterior
-
-        return idata
+        return self.backend.compute_log_prior(idata=idata, inplace=inplace)
 
     def graph(self, formatting="plain", name=None, figsize=None, dpi=300, fmt="png"):
         """Produce a graphviz Digraph from a built Bambi model.
@@ -1388,8 +1674,7 @@ class Model:
         """
         self._check_built()
 
-        graphviz = pm.model_to_graphviz(model=self.backend.model, formatting=formatting)
-
+        graphviz = self.backend.graph(formatting=formatting)
         width, height = (None, None) if figsize is None else figsize
 
         if name is not None:
@@ -1399,84 +1684,6 @@ class Model:
             graphviz_.render(filename=name, format=fmt, cleanup=True)
 
         return graphviz
-
-    def _re_center_intercept(self, idata):
-        """Re-center the intercept in ``idata.posterior`` so it matches the PyMC value variable.
-
-        Parameters
-        ----------
-        idata : DataTree
-            The posterior samples as returned by ``Model.fit``.
-
-        Returns
-        -------
-        DataTree
-            A copy of ``idata`` where the intercept of every distributional component with
-            both an intercept and common terms includes the centering factor again, and the
-            offsets of non-centered group-specific terms are reconstructed. If there is
-            nothing to revert, ``idata`` is returned unchanged.
-        """
-        if self.backend is None:
-            return idata
-
-        posterior = as_dataset(idata["posterior"])
-        value_var_names = {value_var.name for value_var in self.backend.model.value_vars}
-
-        # Recover dropped offsets as `name / name_sigma` since `name = name_offset * name_sigma`
-        offsets = {}
-        for pymc_component in self.backend.distributional_components.values():
-            for term in pymc_component.component.group_specific_terms.values():
-                term_name = get_aliased_name(term)
-                offset_name = f"{term_name}_offset"
-                if offset_name in value_var_names and offset_name not in posterior:
-                    sigma_name = f"{term_name}_{term.hyperprior_alias.get('sigma', 'sigma')}"
-                    offsets[offset_name] = (term_name, sigma_name)
-
-        # The backend reports `intercept - center_factor` so recompute the factor to add it back
-        center_factors = {}
-        if self.center_predictors:
-            for pymc_component in self.backend.distributional_components.values():
-                bambi_component = pymc_component.component
-                x_uncentered = pymc_component.design_matrix_without_intercept
-                if not (
-                    bambi_component.intercept_term
-                    and bambi_component.common_terms
-                    and x_uncentered is not None
-                ):
-                    continue
-
-                shape, dims = (posterior["chain"].size, posterior["draw"].size), ("chain", "draw")
-                common_term_names = [
-                    get_aliased_name(t) for t in bambi_component.common_terms.values()
-                ]
-
-                response_coords = self.response_term.coords
-                if response_coords:
-                    levels = list(response_coords.values())[0]
-                    shape += (len(levels),)
-                    dims += tuple(response_coords)
-
-                posterior_stacked = posterior.stack(samples=dims)
-                coefs = np.vstack(
-                    [np.atleast_2d(posterior_stacked[name].values) for name in common_term_names]
-                )
-                intercept_name = get_aliased_name(bambi_component.intercept_term)
-                center_factors[intercept_name] = np.dot(x_uncentered.mean(0), coefs).reshape(shape)
-
-        if not center_factors and not offsets:
-            return idata
-
-        posterior = posterior.copy()
-
-        for name, center_factor in center_factors.items():
-            posterior[name] = posterior[name] + center_factor
-
-        for offset_name, (term_name, sigma_name) in offsets.items():
-            posterior[offset_name] = posterior[term_name] / posterior[sigma_name]
-
-        idata_corrected = idata.copy()
-        idata_corrected["posterior"] = posterior
-        return idata_corrected
 
     @property
     def formula(self):
@@ -1492,55 +1699,63 @@ class Model:
             raise ValueError("'.formula' must be instance of 'str' or 'bambi.Formula'")
 
     def __str__(self):
-        # Empty list with the output components
         output_list = []
-
-        # Build header
+        width = 96
         parent_name = self.family.likelihood.parent
         formulas = self.formula.get_all_formulas()
         family_name = self.family.name
-        parent_component = self._components[parent_name]
-
-        links = [
-            f"{key} = {value.name}"
-            for key, value in self.family.link.items()
-            if key == parent_name or key in self.conditional_parameters
-        ]
         observations = self.response_term.data.shape[0]
 
         header_dict = {
-            "Formula: ": formulas,
-            "Family: ": family_name,
-            "Link: ": links,
             "Observations: ": str(observations),
-            "Priors: ": "",
+            "Family: ": family_name,
+            "Formula: ": formulas,
         }
 
-        width = 16
-        spacer = "\n" + " " * width
+        header_width = 14
+        spacer = "\n" + " " * header_width
         for key, value in header_dict.items():
-            output_list.append(key.rjust(width) + spacer.join(listify(value)))
+            lines = [
+                line
+                for item in listify(value)
+                for line in textwrap.wrap(str(item), width=width - header_width)
+            ]
+            output_list.append(key.rjust(header_width) + spacer.join(lines))
 
-        # Build priors section. Make sure the parent component goes first.
-        priors_dict = {parent_name: make_priors_summary(parent_component)}
-
-        for name, component in self.conditional_parameters.items():
-            if component.is_parent:
+        parameters = {parent_name: self.parameters[parent_name]}
+        parameters.update(self.conditional_parameters)
+        parameters.update(self.marginal_parameters)
+        hyperparameters = {
+            name: node
+            for name, node in self._quantities.items()
+            if isinstance(node, Hyperparameter)
+        }
+        for title, quantities in (
+            ("Parameters", parameters),
+            ("Nonlinear", self.parameter_graph.nonlinear_coefficients),
+            ("Hyperparameters", hyperparameters),
+        ):
+            if not quantities:
                 continue
-            priors_dict[name] = make_priors_summary(component)
-
-        if self.marginal_parameters:
-            aux_str = "\n".join(
-                [prior_repr(component) for component in self.marginal_parameters.values()]
-            )
-            aux_str = "Auxiliary parameters\n" + wrapify(indentify(aux_str, 4), 100, 4)
-            priors_dict[parent_name] = priors_dict[parent_name] + "\n\n" + aux_str
-
-        for key, value in priors_dict.items():
-            priors_dict[key] = indentify(value, 4)
-
-        for key, value in priors_dict.items():
-            output_list.append(indentify(f"target = {key}" + "\n" + value, 4))
+            conditional_blocks = []
+            marginal_lines = []
+            for name, quantity in quantities.items():
+                if isinstance(quantity, Conditional):
+                    label = quantity.label
+                    if isinstance(quantity, ConditionalParameter):
+                        label += f" (link: {self.family.link[name].name})"
+                    body = make_priors_summary(quantity, width=width - 8)
+                    conditional_blocks.append(
+                        textwrap.indent(label, 4 * " ") + "\n" + textwrap.indent(body, 8 * " ")
+                    )
+                else:
+                    marginal_lines.append(
+                        textwrap.indent(quantity.dist_repr(width=width - 4), 4 * " ")
+                    )
+            body = "\n\n".join(conditional_blocks)
+            if marginal_lines:
+                body += ("\n\n" if body else "") + "\n".join(marginal_lines)
+            output_list.append(f"\n{title}:\n{body}")
 
         if self.backend and self.backend.fit:
             foot_list = [
@@ -1549,7 +1764,9 @@ class Model:
                 "* To see a summary or plot of the posterior pass the object returned by .fit() to "
                 "az.summary() or az.plot_trace()",
             ]
-            output_list.extend(foot_list)
+            output_list.extend(
+                textwrap.fill(line, width=width, subsequent_indent=4 * " ") for line in foot_list
+            )
 
         return "\n".join(output_list)
 
@@ -1557,120 +1774,217 @@ class Model:
         return self.__str__()
 
     @property
-    def response_term(self):
-        return self._response_component.term
-
-    @property
-    def response_component(self):
-        warnings.warn(
-            "'Model.response_component' is deprecated; use 'Model.response_term' instead. "
-            "It will be removed in a future version.",
-            FutureWarning,
-            stacklevel=2,
-        )
-        return self._response_component
-
-    @property
-    def parameters(self):
-        return self._components
-
-    @property
     def components(self):
         warnings.warn(
-            "'Model.components' is deprecated; use 'Model.parameters' instead. "
-            "It will be removed in a future version.",
+            "'components' is deprecated. Use 'parameters' instead.",
             FutureWarning,
             stacklevel=2,
         )
         return self.parameters
 
     @property
-    def marginal_parameters(self):
-        return {k: v for k, v in self._components.items() if isinstance(v, ConstantComponent)}
+    def distributional_components(self):
+        warnings.warn(
+            "'distributional_components' is deprecated. Use 'conditional_parameters' instead.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return self.conditional_parameters
 
     @property
     def constant_components(self):
         warnings.warn(
-            "'Model.constant_components' is deprecated; use 'Model.marginal_parameters' instead. "
-            "It will be removed in a future version.",
+            "'constant_components' is deprecated. Use 'marginal_parameters' instead.",
             FutureWarning,
             stacklevel=2,
         )
         return self.marginal_parameters
 
     @property
-    def conditional_parameters(self):
-        return {k: v for k, v in self._components.items() if isinstance(v, DistributionalComponent)}
-
-    @property
-    def distributional_components(self):
+    def response_component(self):
         warnings.warn(
-            "'Model.distributional_components' is deprecated; use "
-            "'Model.conditional_parameters' instead. It will be removed in a future version.",
+            "'response_component' is deprecated. Use 'response_term' instead.",
             FutureWarning,
             stacklevel=2,
         )
-        return self.conditional_parameters
+        return self._response_component
+
+    @property
+    def marginal_parameters(self):
+        return {k: v for k, v in self.parameters.items() if isinstance(v, MarginalParameter)}
+
+    @property
+    def conditional_parameters(self):
+        """Return likelihood parameters defined by formulas.
+
+        Returns
+        -------
+        dict of str to ConditionalParameter
+            Likelihood parameters keyed by their original names. Intermediate nonlinear
+            quantities are excluded.
+
+        Examples
+        --------
+        For a Gaussian model with an ordinary formula, the mapping contains the formula-defined
+        parent `mu`. The unmodeled auxiliary `sigma` remains a marginal parameter.
+
+        >>> import bambi as bmb
+        >>> import pandas as pd
+        >>> model = bmb.Model("y ~ x", pd.DataFrame({"y": [1, 2], "x": [0, 1]}))
+        >>> set(model.conditional_parameters)
+        {'mu'}
+        """
+        return {k: v for k, v in self.parameters.items() if isinstance(v, ConditionalParameter)}
 
 
-def with_categorical_cols(data: pd.DataFrame, columns) -> pd.DataFrame:
-    """Convert selected columns of a DataFrame to categorical type.
+def prepare_data(
+    data: pd.DataFrame,
+    formula,
+    parameters_config: dict,
+    categorical: str | list[str] | None = None,
+    dropna: bool = False,
+) -> pd.DataFrame:
+    """Convert categorical columns and align complete observations across model formulas.
 
-    It converts all object columns plus columns specified in the `columns` argument.
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        Original model data.
+    formula : Formula
+        Response and parameter formulas, with or without nonlinear expressions.
+    parameters_config : dict
+        Parameter names mapped to their linear formulas and nonlinear expressions.
+    categorical : str or list of str, optional
+        Columns to convert to categorical, in addition to all object columns.
+    dropna : bool, optional
+        Whether to remove rows with missing values in model inputs instead of raising an error.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Prepared data. The supplied DataFrame is not modified.
+
+    Raises
+    ------
+    ValueError
+        If a required response is not specified, inputs contain missing values with
+        `dropna=False`, or no complete observations remain.
     """
-    # Convert 'object' and explicitly asked columns to categorical.
+    # Convert object columns and requested categorical columns to categorical
     object_columns = list(data.select_dtypes("object").columns)
-    to_convert = list(set(object_columns + listify(columns)))
+    to_convert = list(set(object_columns + listify(categorical)))
     if to_convert:
-        data = data.copy()  # don't modify original data frame
+        data = data.copy()
         data[to_convert] = data[to_convert].apply(lambda x: x.astype("category"))
+
+    data_vars = set()
+    for parameter in parameters_config.values():
+        nlexpr = parameter["nonlinear"]["expr"]
+        if nlexpr is not None:
+            data_vars.update(nlexpr.symbols)
+
+        linear_formula = parameter["linear"]["formula"]
+        if linear_formula is not None:
+            # Include the source columns of matrix terms when aligning complete rows.
+            description = fm.model_description(linear_formula, terms=formula.terms)
+            data_vars.update(description.var_names)
+
+    lhs, separator, _ = formula.main.partition("~")
+    response_formula = f"{lhs} ~ 1" if separator else formula.main
+    response = fm.model_description(response_formula, terms=formula.terms).response
+    if response is None:
+        raise ValueError(
+            "No outcome variable is set! "
+            "Please specify an outcome variable using the formula interface."
+        )
+    # `var_names` could have multiple names (i.e. counts(y1, y2, y3))
+    data_vars.update(response.var_names)
+
+    columns = list(data_vars & set(data.columns))
+    incomplete = data[columns].isna().any(axis=1)
+    if incomplete.any():
+        if not dropna:
+            raise ValueError(f"'data' contains {incomplete.sum()} incomplete rows.")
+        _log.info(
+            "Automatically removing %s/%s rows from the dataset.", incomplete.sum(), len(data)
+        )
+        data = data.loc[~incomplete].copy()
+
+    if len(data) == 0:
+        raise ValueError("'data' does not contain any complete observation.")
+
     return data
 
 
-def prior_repr(term) -> str:
-    """Get a string representation of a Bambi term."""
-    return f"{term.name} ~ {term.prior}"
-
-
-def hsgp_repr(term) -> str:
-    """Get a string representation of a Bambi HSGP term."""
-    output_list = [
-        f"cov: {term.cov}",
-        *[f"{key} ~ {value}" for key, value in term.prior.items()],
-    ]
-    output_list = ["    " + element for element in output_list]
-    output_list.insert(0, term.name)
-    return "\n".join(output_list)
-
-
-def make_priors_summary(component: DistributionalComponent) -> str:
-    """Get a summary of terms and priors in a distributional component."""
+def make_priors_summary(parameter: Conditional, width=96) -> str:
+    """Get a summary of terms and priors in a conditional parameter."""
     # Common effects
+    joint_priors = parameter.named_blocks
     priors_common = [
-        prior_repr(term) for term in component.common_terms.values() if term.kind != "offset"
+        term.dist_repr(width=width - 4)
+        for term in parameter.common_terms.values()
+        if term.prior is not None
     ]
-    if component.intercept_term:
-        priors_common.insert(0, prior_repr(component.intercept_term))
+
+    # Show each joint prior once, under the same name used by PyMC.
+    for name, joint in joint_priors.items():
+        priors_common.append(f"{name} ~ {joint.prior.dist_repr(width=width - 4)}")
+
+    if parameter.intercept_term:
+        intercept = parameter.intercept_term.dist_repr(width=width - 4)
+        if parameter.center_predictors:
+            intercept += " (with centered predictors)"
+        priors_common.insert(0, intercept)
 
     # Group-specific effects
-    priors_group = [prior_repr(term) for term in component.group_specific_terms.values()]
+    priors_group = [
+        term.dist_repr(width=width - 4)
+        for term in parameter.group_specific_terms.values()
+        if term.prior is not None
+    ]
 
     # Offsets
-    offsets = [f"{term.name} ~ 1" for term in component.offset_terms.values()]
+    offsets = [term.dist_repr(width=width - 4) for term in parameter.offset_terms.values()]
 
     # HSGP
-    hsgp = [hsgp_repr(term) for term in component.hsgp_terms.values()]
+    hsgp = [term.dist_repr(width=width - 4) for term in parameter.hsgp_terms.values()]
+
+    # Smooths
+    smooths = [term.dist_repr(width=width - 4) for term in parameter.smooth_terms.values()]
+
+    block_priors = []
+    for block in parameter.blocks.values():
+        if block.prior is not None and not isinstance(block.prior, Prior):
+            labels = ", ".join(parameter.terms[name].label for name in block.names)
+            block_priors.append(f"({labels}) ~ {block.prior}")
 
     priors_dict = {
+        "Block priors": block_priors,
         "Common-level effects": priors_common,
         "Group-level effects": priors_group,
         "Offset effects": offsets,
         "HSGP contributions": hsgp,
+        "Smooth contributions": smooths,
     }
 
     priors_list = []
     for group, priors in priors_dict.items():
         if priors:
-            priors_list.append(group + "\n" + wrapify(indentify("\n".join(priors), 4), 100, 4))
+            priors_list.append(group + "\n" + textwrap.indent("\n".join(priors), 4 * " "))
+
+    if parameter.expression is not None:
+        priors_list.insert(
+            0,
+            textwrap.fill(
+                f"Expression: {parameter.expression.source}", width=width, subsequent_indent=4 * " "
+            ),
+        )
 
     return "\n\n".join(priors_list)
+
+
+@dataclass
+class _ResponseComponentAdapter:
+    term: ResponseTerm
+    response: ResponseMatrix
+    spec: Model
