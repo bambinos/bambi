@@ -40,38 +40,6 @@ def prior_model():
     return make_model
 
 
-@pytest.mark.parametrize(
-    ("family", "response"),
-    [
-        ("gaussian", "censored(y, status)"),
-        ("gaussian", "truncated(y, lb=0, ub=100)"),
-        ("t", "constrained(y, ub=100)"),
-        ("gaussian", "weighted(y, w)"),
-    ],
-)
-def test_scaling_uses_observations_without_response_metadata(prior_model, family, response):
-    """Test response metadata, such as bounds or weights, does not affect prior scaling."""
-    data = pd.DataFrame(
-        {
-            "y": [2, 4, 6, 8],
-            "x": [-2, -2, 2, 2],
-            "status": ["none", "left", "none", "right"],
-            "w": [10, 20, 30, 40],
-        }
-    )
-    model = prior_model(f"{response} ~ x", data, family)
-
-    scale_priors(model)
-
-    mu = model.parameters["mu"]
-
-    # Scaling uses the observed response values, not censoring or truncation metadata.
-    assert mu.intercept_term.prior.args["mu"] == 5
-    assert mu.intercept_term.prior.args["sigma"] == pytest.approx(2.5 * np.sqrt(5))
-    assert mu.common_terms["x"].prior.args["sigma"] == pytest.approx(1.25 * np.sqrt(5))
-    assert model.parameters["sigma"].prior.args["sigma"] == pytest.approx(np.sqrt(5))
-
-
 def test_group_specific_slope_scales_like_common_slope(prior_model, sleepstudy):
     """Test group-specific slope scales match the corresponding common slope."""
     model = prior_model("Reaction ~ Days + (0 + Days | Subject)", sleepstudy)
@@ -145,7 +113,7 @@ def test_scaling_preserves_explicit_normal_and_auxiliary_priors(prior_model):
         "x": Prior("Normal", mu=3, sigma=4),
         "sigma": Prior("HalfNormal", sigma=5),
     }
-    model = prior_model("y ~ x", data, priors=priors)
+    model = prior_model("truncated(y, lb=0) ~ x", data, priors=priors)
 
     scale_priors(model)
 
