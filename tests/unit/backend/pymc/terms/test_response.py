@@ -225,15 +225,15 @@ def test_truncated_new_data(make_response, response_data):
 
 
 def test_weighted_new_data(make_response, response_data):
-    """New weights scale observed responses and missing weights default to one."""
+    """The log-likelihood requires both the response and its weights."""
     term = make_response("weighted(y, weight)")
     family = get_builtin_family("gaussian")
     new = response_data.iloc[[1, 2]]
     actual = build_new_response_data(term, new, family, "log_likelihood")
     np.testing.assert_array_equal(actual["y_data"], [2, 3])
     np.testing.assert_array_equal(actual["y__weights_data"], [1, 2])
-    actual = build_new_response_data(term, new[["y"]], family, "log_likelihood")
-    np.testing.assert_array_equal(actual["y__weights_data"], [1, 1])
+    with pytest.raises(ValueError, match="response weights: .*'weight'"):
+        build_new_response_data(term, new[["y"]], family, "log_likelihood")
     with pytest.raises(ValueError, match="'y' must be present"):
         build_new_response_data(term, new[["weight"]], family, "log_likelihood")
 
@@ -345,11 +345,12 @@ def test_generic_new_data(make_response, response_data):
         build_new_response_data(term, new[["weight"]], family, "log_likelihood")
 
 
-def test_weighted_prediction_defaults_missing_response_and_weights(make_response, response_data):
-    """Weighted prediction supplies placeholders for absent outcomes and weights."""
-    term = make_response("weighted(y, weight)")
+@pytest.mark.parametrize("columns", [[], ["weight"], ["upper"], ["weight", "upper"]])
+def test_weighted_prediction_ignores_weights(make_response, response_data, columns):
+    """Prediction ignores weight expressions even when all their variables are present."""
+    term = make_response("weighted(y, weight * upper)")
     family = get_builtin_family("gaussian")
-    new_data = response_data[["lower"]].iloc[:2]
+    new_data = response_data[columns].iloc[:2]
 
     actual = build_new_response_data(term, new_data, family, "prediction")
 

@@ -583,23 +583,17 @@ def _build_new_weighted_data(term: ResponseTerm, data: pd.DataFrame, purpose: Pu
     n = data.shape[0]
     variables = term.argument_variables
 
-    # The response value is required for log-likelihood.
-    # Missing weights default to one.
+    # The response value is required for log-likelihood computation but not for predictions.
     if purpose == "prediction":
-        value_data = np.full(n, term.data[0, 0])
+        value = np.full(n, term.data[0, 0])
+        weights = np.ones(n)
     else:
         if value_name not in data.columns:
             raise ValueError(f"Response term variable '{value_name}' must be present in the data.")
-        value_data = data[value_name].to_numpy()
-
-    data_dict = data.copy()
-    data_dict[value_name] = value_data
-    if any(name not in data for name in variables.get("weights", ())):
-        component = term.component
-        value = component.evaluate_argument("x", data_dict)
-        weights = np.ones(n)
-    else:
-        response_data = term.eval_new_data(data_dict)
+        missing = [name for name in variables.get("weights", ()) if name not in data]
+        if missing:
+            raise ValueError(f"Missing variables required for response weights: {missing}.")
+        response_data = term.eval_new_data(data)
         value, weights = response_data[:, 0], response_data[:, 1]
     output = {value_name + "_data": value}
 
